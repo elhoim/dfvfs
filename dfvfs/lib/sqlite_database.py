@@ -2,10 +2,10 @@
 
 import os
 import sqlite3
-import tempfile
 from urllib import request as urllib_request
 
 from dfvfs.lib import errors
+from dfvfs.lib import temporary_file_manager
 
 
 class SQLiteDatabaseFile:
@@ -62,13 +62,9 @@ class SQLiteDatabaseFile:
         self._table_names = None
 
         if self._temp_file_path:
-            # TODO: move this to a central temp file manager and have it track errors.
-            # https://github.com/log2timeline/dfvfs/issues/92
-            try:
-                os.remove(self._temp_file_path)
-            except OSError:
-                pass
-
+            temporary_file_manager.TemporaryFileManager.RemoveTemporaryFile(
+                self._temp_file_path
+            )
             self._temp_file_path = ""
 
     def GetNumberOfRows(self, table_name):
@@ -274,7 +270,8 @@ class SQLiteDatabaseFile:
 
         try:
             total_copied_size = 0
-            with tempfile.NamedTemporaryFile(delete=False) as temp_file:
+            manager = temporary_file_manager.TemporaryFileManager
+            with manager.CreateTemporaryFile() as temp_file:
                 self._temp_file_path = temp_file.name
                 while data:
                     total_copied_size += len(data)

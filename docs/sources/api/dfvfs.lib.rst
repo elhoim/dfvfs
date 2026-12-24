@@ -132,6 +132,14 @@ dfvfs.lib.sqlite\_database module
    :show-inheritance:
    :undoc-members:
 
+dfvfs.lib.temporary\_file\_manager module
+-----------------------------------------
+
+.. automodule:: dfvfs.lib.temporary_file_manager
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 dfvfs.lib.tsk\_image module
 ---------------------------
 

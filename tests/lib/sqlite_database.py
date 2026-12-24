@@ -10,6 +10,7 @@ import unittest
 
 from dfvfs.lib import errors
 from dfvfs.lib import sqlite_database
+from dfvfs.lib import temporary_file_manager
 
 from tests import test_lib as shared_test_lib
 
@@ -85,6 +86,25 @@ class SQLiteDatabaseFileTest(shared_test_lib.BaseTestCase):
 
         with self.assertRaises(OSError):
             database_file.Open(TestFileObject(b"Not a SQLite database file"))
+
+    def testCloseWithRemovalError(self):
+        """Tests the Close function with a temporary file that cannot be removed."""
+        manager = temporary_file_manager.TemporaryFileManager
+
+        database_file = sqlite_database.SQLiteDatabaseFile()
+        database_file.Open(TestFileObject(self._CreateDatabase(1)))
+        temp_file_path = database_file._temp_file_path
+
+        with tempfile.TemporaryDirectory() as temp_directory:
+            # Use a directory since it cannot be removed as a file.
+            database_file._temp_file_path = temp_directory
+            database_file.Close()
+
+            self.assertEqual(database_file._temp_file_path, "")
+            self.assertIn(temp_directory, manager.GetRemovalErrors())
+
+        self.assertTrue(manager.RemoveTemporaryFile(temp_directory))
+        self.assertTrue(manager.RemoveTemporaryFile(temp_file_path))
 
     def testOpenCopiesInLargeChunks(self):
         """Tests that Open copies a larger database using large read buffers."""
