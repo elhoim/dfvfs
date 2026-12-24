@@ -9,7 +9,13 @@ from dfvfs.resolver import resolver
 
 
 class FileObjectIO(file_io.FileIO):
-    """Base class for file object-based file input/output (IO) object."""
+    """Base class for file object-based file input/output (IO) object.
+
+    This class implements the FileIO interface by wrapping an existing file-like object,
+    such as one of a back-end library. The sub class must implement _OpenFileObject to
+    open the wrapped file-like object, to which read, seek, get_offset and get_size are
+    passed.
+    """
 
     # pylint: disable=redundant-returns-doc
 
