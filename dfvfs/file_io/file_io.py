@@ -5,7 +5,12 @@ import os
 
 
 class FileIO:
-    """VFS file input/output (IO) object interface."""
+    """VFS file input/output (IO) object interface.
+
+    This class defines the interface of all file-like objects in dfVFS. A class that
+    directly derives from it must implement how the data is read. Derive from
+    FileObjectIO instead to wrap an existing file-like object.
+    """
 
     # pylint: disable=redundant-returns-doc
 
