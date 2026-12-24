@@ -247,6 +247,39 @@ class EXTFileEntryTestWithEXT2(shared_test_lib.BaseTestCase):
         setattr(inode_only_entry, "_link", "relative_target")
         self.assertIsNone(inode_only_entry.GetLinkedFileEntry())
 
+    def testGetLinkedFileEntryWithLastMountPath(self):
+        """Tests the GetLinkedFileEntry function with an absolute link target."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_EXT,
+            location="/a_link",
+            parent=self._raw_path_spec,
+        )
+
+        # The last mount path of the test image is: /mnt/dfvfs
+        for link, expected_location in (
+            ("/a_directory/another_file", "/a_directory/another_file"),
+            ("/mnt/dfvfs/a_directory/another_file", "/a_directory/another_file"),
+            ("/mnt/./dfvfs/lost+found/../passwords.txt", "/passwords.txt"),
+            ("/mnt/dfvfs", "/"),
+        ):
+            file_entry = self._file_system.GetFileEntryByPathSpec(path_spec)
+            setattr(file_entry, "_link", link)
+
+            linked_file_entry = file_entry.GetLinkedFileEntry()
+            self.assertIsNotNone(linked_file_entry)
+            self.assertEqual(linked_file_entry.path_spec.location, expected_location)
+            self.assertEqual(file_entry.link, link)
+
+        for link in (
+            "/mnt/dfvfs/bogus",
+            "/mnt/dfvfs2/passwords.txt",
+            "/mnt/passwords.txt",
+            "mnt/dfvfs/passwords.txt",
+        ):
+            file_entry = self._file_system.GetFileEntryByPathSpec(path_spec)
+            setattr(file_entry, "_link", link)
+            self.assertIsNone(file_entry.GetLinkedFileEntry())
+
     def testGetParentFileEntry(self):
         """Tests the GetParentFileEntry function."""
         path_spec = path_spec_factory.Factory.NewPathSpec(

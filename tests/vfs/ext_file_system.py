@@ -4,9 +4,11 @@
 import types
 import unittest
 
+from dfvfs.file_io import fake_file_io
 from dfvfs.lib import definitions
 from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
+from dfvfs.path import fake_path_spec
 from dfvfs.resolver import context
 from dfvfs.vfs import ext_file_system
 
@@ -115,6 +117,39 @@ class EXTFileSystemTest(shared_test_lib.BaseTestCase):
         self.assertIsNone(file_entry)
 
     # TODO: add tests for GetEXTFileEntryByPathSpec function.
+
+    def testGetLastMountPath(self):
+        """Tests the GetLastMountPath function."""
+        file_system = ext_file_system.EXTFileSystem(
+            self._resolver_context, self._ext_path_spec
+        )
+        file_system.Open()
+        self.assertEqual(file_system.GetLastMountPath(), "/mnt/dfvfs")
+
+        with open(self._GetTestFilePath(["ext2.raw"]), "rb") as file_object:
+            image_data = bytearray(file_object.read())
+
+        # The last mount path is stored in 64 bytes at offset 136 of the superblock,
+        # which is stored at offset 1024.
+        for last_mount_path in (b"", b"/mnt/\xff\xfe"):
+            image_data[1160:1224] = last_mount_path.ljust(64, b"\x00")
+
+            resolver_context = context.Context()
+            fake_spec = fake_path_spec.FakePathSpec(location="/ext2.raw")
+            fake_file = fake_file_io.FakeFile(
+                resolver_context, fake_spec, bytes(image_data)
+            )
+            fake_file.Open()
+            resolver_context.CacheFileObject(fake_spec, fake_file)
+
+            file_system = ext_file_system.EXTFileSystem(
+                resolver_context,
+                path_spec_factory.Factory.NewPathSpec(
+                    definitions.TYPE_INDICATOR_EXT, location="/", parent=fake_spec
+                ),
+            )
+            file_system.Open()
+            self.assertFalse(file_system.GetLastMountPath())
 
     def testGetRootFileEntry(self):
         """Test the get root file entry functionality."""

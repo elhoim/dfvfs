@@ -129,6 +129,31 @@ class EXTFileEntry(file_entry.FileEntry):
 
         return self._link
 
+    def _GetLinkRelativeToLastMountPath(self, link):
+        """Retrieves an absolute link relative to the last mount path.
+
+        Args:
+          link (str): normalized absolute path of the linked file.
+
+        Returns:
+          str: absolute path within the file system or None if the link is not
+              within the last mount path.
+        """
+        last_mount_path = self._file_system.GetLastMountPath()
+        if not last_mount_path:
+            return None
+
+        mount_path_segments = self._file_system.SplitPath(last_mount_path)
+        number_of_segments = len(mount_path_segments)
+        link_segments = self._file_system.SplitPath(link)
+        if (
+            not mount_path_segments
+            or link_segments[:number_of_segments] != mount_path_segments
+        ):
+            return None
+
+        return self._file_system.JoinPath(link_segments[number_of_segments:])
+
     def _GetStatAttribute(self):
         """Retrieves a stat attribute.
 
@@ -268,6 +293,9 @@ class EXTFileEntry(file_entry.FileEntry):
     def GetLinkedFileEntry(self):
         """Retrieves the linked file entry, for example for a symbolic link.
 
+        If the target of a symbolic link is an absolute path that does not exist in
+        the file system, the target is resolved relative to the last mount path.
+
         Returns:
           EXTFileEntry: linked file entry or None if not available.
         """
@@ -280,6 +308,19 @@ class EXTFileEntry(file_entry.FileEntry):
             return None
 
         parent_path_spec = getattr(self.path_spec, "parent", None)
+        path_spec = ext_path_spec.EXTPathSpec(
+            location=resolved_link, parent=parent_path_spec
+        )
+        linked_file_entry = self._file_system.GetFileEntryByPathSpec(path_spec)
+        if linked_file_entry is not None or not link.startswith(
+            self._file_system.PATH_SEPARATOR
+        ):
+            return linked_file_entry
+
+        resolved_link = self._GetLinkRelativeToLastMountPath(resolved_link)
+        if not resolved_link:
+            return None
+
         path_spec = ext_path_spec.EXTPathSpec(
             location=resolved_link, parent=parent_path_spec
         )

@@ -171,6 +171,17 @@ class EXTFileSystem(file_system.FileSystem):
             self._resolver_context, self, path_spec, fsext_file_entry=fsext_file_entry
         )
 
+    def GetLastMountPath(self):
+        """Retrieves the path the file system was last mounted on.
+
+        Returns:
+          str: last mount path or None if not available.
+        """
+        try:
+            return self._fsext_volume.get_last_mount_path()
+        except OSError:
+            return None
+
     def GetRootFileEntry(self):
         """Retrieves the root file entry.
 
