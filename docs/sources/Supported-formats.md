@@ -46,6 +46,7 @@ The information below is based of version 20230503
 ### Compressed stream file types
 
 * bzip2
+* compress (.Z)
 * gzip
 * lzma
 * xz

@@ -112,6 +112,115 @@ class BZIP2CompressedStreamTest(test_lib.SyslogTestCase):
         lazy_stream.close()
 
 
+class CompressCompressedStreamTest(test_lib.SyslogTestCase):
+    """The unit test for a COMPRESS compressed stream file-like object."""
+
+    def setUp(self):
+        """Sets up the needed objects used throughout the test."""
+        self._resolver_context = context.Context()
+        test_path = self._GetTestFilePath(["syslog.Z"])
+        self._SkipIfPathNotExists(test_path)
+
+        test_os_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS, location=test_path
+        )
+        self._compressed_stream_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_COMPRESSED_STREAM,
+            compression_method=definitions.COMPRESSION_METHOD_COMPRESS,
+            parent=test_os_path_spec,
+        )
+
+    def tearDown(self):
+        """Cleans up the needed objects used throughout the test."""
+        self._resolver_context.Empty()
+
+    def testOpenCloseFileObject(self):
+        """Test the open and close functionality using a file-like object."""
+        file_object = compressed_stream_io.CompressedStream(
+            self._resolver_context, self._compressed_stream_path_spec
+        )
+        file_object.Open()
+
+        self._TestGetSizeFileObject(file_object)
+
+    def testOpenClosePathSpec(self):
+        """Test the open and close functionality using a path specification."""
+        file_object = compressed_stream_io.CompressedStream(
+            self._resolver_context, self._compressed_stream_path_spec
+        )
+        file_object.Open()
+
+        self._TestGetSizeFileObject(file_object)
+
+    def testSeek(self):
+        """Test the seek functionality."""
+        file_object = compressed_stream_io.CompressedStream(
+            self._resolver_context, self._compressed_stream_path_spec
+        )
+        file_object.Open()
+
+        self._TestSeekFileObject(file_object)
+
+        # Test SEEK_CUR after open.
+        file_object = compressed_stream_io.CompressedStream(
+            self._resolver_context, self._compressed_stream_path_spec
+        )
+        file_object.Open()
+
+        file_object.seek(177, os.SEEK_CUR)
+        self.assertEqual(file_object.read(5), b"53:01")
+
+        # Test SEEK_END after open.
+        file_object = compressed_stream_io.CompressedStream(
+            self._resolver_context, self._compressed_stream_path_spec
+        )
+        file_object.Open()
+
+        file_object.seek(-10, os.SEEK_END)
+        self.assertEqual(file_object.read(5), b"times")
+
+    def testRead(self):
+        """Test the read functionality."""
+        file_object = compressed_stream_io.CompressedStream(
+            self._resolver_context, self._compressed_stream_path_spec
+        )
+        file_object.Open()
+
+        self._TestReadFileObject(file_object)
+
+        # Small initial read is lazy (does not force _GetStreamSize), and
+        # calling get_size() mid-stream preserves subsequent reads.
+        lazy_stream = compressed_stream_io.CompressedStream(
+            self._resolver_context, self._compressed_stream_path_spec
+        )
+        lazy_stream.Open()
+        first_chunk = lazy_stream.read(16)
+        self.assertEqual(len(first_chunk), 16)
+        self.assertIsNone(lazy_stream._stream_size)  # pylint: disable=protected-access
+        stream_size = lazy_stream.get_size()
+        self.assertGreater(stream_size, 16)
+        second_chunk = lazy_stream.read(16)
+        self.assertEqual(len(second_chunk), 16)
+        lazy_stream.seek(0, os.SEEK_SET)
+        self.assertEqual(lazy_stream.read(32), first_chunk + second_chunk)
+        lazy_stream.close()
+
+        # Reads with a small buffer and maximum uncompressed data size return the
+        # same data.
+        file_object.seek(0, os.SEEK_SET)
+        expected_data = file_object.read()
+
+        small_stream = compressed_stream_io.CompressedStream(
+            self._resolver_context, self._compressed_stream_path_spec
+        )
+        setattr(small_stream, "_COMPRESSED_DATA_BUFFER_SIZE", 5)
+        setattr(small_stream, "_MAXIMUM_UNCOMPRESSED_DATA_SIZE", 3)
+        small_stream.Open()
+        self.assertEqual(small_stream.read(), expected_data)
+        self.assertEqual(small_stream.get_size(), 1247)
+        small_stream.close()
+
+
 class DeflateCompressedStreamTest(test_lib.SyslogTestCase):
     """The unit test for a DEFLATE compressed stream file-like object."""
 
