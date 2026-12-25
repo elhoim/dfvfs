@@ -559,6 +559,30 @@ class FindSpecTest(shared_test_lib.BaseTestCase):
         result = find_spec.CompareTraits(file_entry)
         self.assertTrue(result)
 
+    def testGetLiteralLocationSegment(self):
+        """Test the GetLiteralLocationSegment function."""
+        find_spec = file_system_searcher.FindSpec(
+            location_glob="/Users/*/NTUSER.DAT/[ab]/na\u00efve/my-file"
+        )
+        self.assertIsNone(find_spec.GetLiteralLocationSegment(0))
+        self.assertEqual(find_spec.GetLiteralLocationSegment(1), "users")
+        self.assertIsNone(find_spec.GetLiteralLocationSegment(2))
+        self.assertEqual(find_spec.GetLiteralLocationSegment(3), "ntuser.dat")
+        self.assertIsNone(find_spec.GetLiteralLocationSegment(4))
+        self.assertIsNone(find_spec.GetLiteralLocationSegment(5))
+        self.assertEqual(find_spec.GetLiteralLocationSegment(6), "my-file")
+        self.assertIsNone(find_spec.GetLiteralLocationSegment(7))
+
+        find_spec = file_system_searcher.FindSpec(location="/Users/a*")
+        self.assertEqual(find_spec.GetLiteralLocationSegment(2), "a*")
+
+        find_spec = file_system_searcher.FindSpec(location_regex="/Users/a.*/b\\.txt")
+        self.assertIsNone(find_spec.GetLiteralLocationSegment(2))
+        self.assertEqual(find_spec.GetLiteralLocationSegment(3), "b.txt")
+
+        find_spec = file_system_searcher.FindSpec(file_entry_types=["file"])
+        self.assertIsNone(find_spec.GetLiteralLocationSegment(1))
+
     def testHasLocation(self):
         """Test the HasLocation function."""
         find_spec = file_system_searcher.FindSpec()
@@ -587,6 +611,35 @@ class FindSpecTest(shared_test_lib.BaseTestCase):
 
         result = find_spec.IsLastLocationSegment(9)
         self.assertFalse(result)
+
+
+class FindSpecsIndexTest(shared_test_lib.BaseTestCase):
+    """Tests for the index of find specifications."""
+
+    # pylint: disable=protected-access
+
+    def testGetFindSpecs(self):
+        """Test the GetFindSpecs function."""
+        find_specs = [
+            file_system_searcher.FindSpec(location_glob="/home/user1/a"),
+            file_system_searcher.FindSpec(location_glob="/home/*/b"),
+            file_system_searcher.FindSpec(location_glob="/home/user2/c"),
+            file_system_searcher.FindSpec(location="/home/USER1/d"),
+            file_system_searcher.FindSpec(file_entry_types=["file"]),
+        ]
+        find_specs_index = file_system_searcher._FindSpecsIndex(find_specs, 2)
+
+        first, second, third, fourth, fifth = find_specs
+        self.assertEqual(
+            find_specs_index.GetFindSpecs("user1"), [first, second, fourth, fifth]
+        )
+        self.assertEqual(find_specs_index.GetFindSpecs("user2"), [second, third, fifth])
+        self.assertEqual(find_specs_index.GetFindSpecs("user3"), [second, fifth])
+        self.assertEqual(find_specs_index.GetFindSpecs("us\u00e9r1"), find_specs)
+        self.assertEqual(find_specs_index.GetFindSpecs(None), find_specs)
+
+        find_specs_index = file_system_searcher._FindSpecsIndex([first, third], 2)
+        self.assertEqual(find_specs_index.GetFindSpecs("user3"), [])
 
 
 class FileSystemSearcherTest(shared_test_lib.BaseTestCase):

@@ -1,8 +1,10 @@
 """Glob to regular expression conversion."""
 
 import fnmatch
+import functools
 
 
+@functools.lru_cache(maxsize=16384)
 def Glob2Regex(glob_pattern):
     """Converts a glob pattern to a regular expression.
 

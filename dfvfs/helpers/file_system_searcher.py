@@ -1,5 +1,6 @@
 """A searcher to find file entries within a file system."""
 
+import functools
 import re
 
 try:
@@ -11,6 +12,58 @@ from dfvfs.lib import definitions
 from dfvfs.lib import errors
 from dfvfs.lib import glob2regex
 from dfvfs.path import factory as path_spec_factory
+
+
+@functools.lru_cache(maxsize=16384)
+def _CompileLocationSegment(location_segment, is_case_sensitive):
+    """Compiles a regular expression of a location segment.
+
+    Args:
+      location_segment (str): regular expression of the location segment.
+      is_case_sensitive (bool): True if the comparison is case sensitive.
+
+    Returns:
+      re.Pattern: compiled regular expression or None if the regular expression is
+          invalid.
+    """
+    # Allow '\n' to be matched by '.' and make '\w', '\W', '\b', '\B', '\d', '\D', '\s'
+    # and '\S' Unicode safe.
+    flags = re.DOTALL | re.UNICODE
+    if not is_case_sensitive:
+        flags |= re.IGNORECASE
+
+    try:
+        return re.compile(location_segment, flags=flags)
+    except sre_constants.error:
+        return None
+
+
+@functools.lru_cache(maxsize=16384)
+def _GetLiteralLocationSegment(location_segment, is_regex):
+    """Determines the literal string that a location segment matches.
+
+    Only ASCII strings are considered, since the case insensitive comparison of other
+    characters differs between a regular expression and a lower case string.
+
+    Args:
+      location_segment (str): location segment.
+      is_regex (bool): True if the location segment is a regular expression.
+
+    Returns:
+      str: literal string in lower case or None if the location segment can match
+          more than one string.
+    """
+    if is_regex:
+        literal = re.sub(r"\\(.)", r"\1", location_segment, flags=re.DOTALL)
+        if re.escape(literal) != location_segment:
+            return None
+
+        location_segment = literal
+
+    if not location_segment.isascii():
+        return None
+
+    return location_segment.lower()
 
 
 class FindSpec:
@@ -366,20 +419,13 @@ class FindSpec:
         Returns:
           list[object]: compiled location segments.
         """
-        # Allow '\n' to be matched by '.' and make '\w', '\W', '\b', '\B',
-        # '\d', '\D', '\s' and '\S' Unicode safe.
-        flags = re.DOTALL | re.UNICODE
-        if not self._is_case_sensitive:
-            flags |= re.IGNORECASE
-
         compiled_location_segments = []
         for location_segment in self._location_segments:
             if isinstance(location_segment, str):
                 if self._is_regex:
-                    try:
-                        location_segment = re.compile(location_segment, flags=flags)
-                    except sre_constants.error:
-                        location_segment = None
+                    location_segment = _CompileLocationSegment(
+                        location_segment, self._is_case_sensitive
+                    )
 
                 elif not self._is_case_sensitive:
                     location_segment = location_segment.lower()
@@ -564,6 +610,30 @@ class FindSpec:
 
         return True
 
+    def GetLiteralLocationSegment(self, segment_index):
+        """Retrieves the literal string that a location segment matches.
+
+        Args:
+          segment_index (int): index of the location segment, where 0 represents
+              the root segment.
+
+        Returns:
+          str: literal string in lower case or None if the find specification has no
+              such location segment or if it can match more than one string.
+        """
+        if (
+            self._location_segments is None
+            or segment_index < 1
+            or segment_index > self._number_of_location_segments
+        ):
+            return None
+
+        location_segment = self._location_segments[segment_index - 1]
+        if not isinstance(location_segment, str):
+            return None
+
+        return _GetLiteralLocationSegment(location_segment, self._is_regex)
+
     def HasLocation(self):
         """Determines if the find specification has a location defined.
 
@@ -585,6 +655,52 @@ class FindSpec:
             self._location_segments is not None
             and segment_index == self._number_of_location_segments
         )
+
+
+class _FindSpecsIndex:
+    """Index of find specifications by the name they match in a directory."""
+
+    def __init__(self, find_specs, segment_index):
+        """Initializes a find specifications index.
+
+        Args:
+          find_specs (list[FindSpec]): find specifications.
+          segment_index (int): index of the location path segment to compare with
+              the names of the file entries in the directory.
+        """
+        super().__init__()
+        self._find_specs = find_specs
+        self._indexes_per_name = {}
+        self._remaining_indexes = []
+
+        for index, find_spec in enumerate(find_specs):
+            literal = find_spec.GetLiteralLocationSegment(segment_index)
+            if literal is None:
+                self._remaining_indexes.append(index)
+            else:
+                self._indexes_per_name.setdefault(literal, []).append(index)
+
+    def GetFindSpecs(self, name_lower):
+        """Retrieves the find specifications that can match a name.
+
+        Args:
+          name_lower (str): name of a file entry in lower case or None if the file
+              entry has no name.
+
+        Returns:
+          list[FindSpec]: find specifications that can match the name, in their
+              original order.
+        """
+        if not self._indexes_per_name or name_lower is None or not name_lower.isascii():
+            return self._find_specs
+
+        indexes = self._indexes_per_name.get(name_lower)
+        if not indexes:
+            indexes = self._remaining_indexes
+        elif self._remaining_indexes:
+            indexes = sorted(indexes + self._remaining_indexes)
+
+        return [self._find_specs[index] for index in indexes]
 
 
 class FileSystemSearcher:
@@ -645,7 +761,13 @@ class FileSystemSearcher:
         return (path_spec.type_indicator, getattr(path_spec, "location", None))
 
     def _FindInFileEntry(
-        self, file_entry, find_specs, segment_index, visited_directories=None
+        self,
+        file_entry,
+        find_specs,
+        segment_index,
+        visited_directories=None,
+        name=None,
+        name_lower=None,
     ):
         """Searches for matching file entries within the file entry.
 
@@ -655,15 +777,16 @@ class FileSystemSearcher:
           segment_index (int): index of the location path segment to compare.
           visited_directories (Optional[set[tuple]]): active ancestor directory
               keys along the current recursion path for cycle detection.
+          name (Optional[str]): name of the file entry, which is determined if not
+              provided.
+          name_lower (Optional[str]): lower case variant of the name of the file
+              entry, which is determined if not provided.
 
         Yields:
           PathSpec: path specification of a matching file entry.
         """
         if visited_directories is None:
             visited_directories = set()
-
-        name = None
-        name_lower = None
 
         sub_find_specs = []
         for find_spec in find_specs:
@@ -676,10 +799,13 @@ class FileSystemSearcher:
 
             if name is None:
                 name = file_entry.name
-                name_lower = name.lower() if name is not None else None
+                name_lower = None
 
             if name is None:
                 continue
+
+            if name_lower is None:
+                name_lower = name.lower()
 
             # Do a quick check to see if the current location segment matches.
             location_match = find_spec.CompareNameWithLocationSegment(
@@ -715,14 +841,22 @@ class FileSystemSearcher:
 
             visited_directories.add(directory_key)
             segment_index += 1
+            find_specs_index = _FindSpecsIndex(sub_find_specs, segment_index)
             try:
                 for sub_file_entry in file_entry.sub_file_entries:
-                    yield from self._FindInFileEntry(
-                        sub_file_entry,
-                        sub_find_specs,
-                        segment_index,
-                        visited_directories=visited_directories,
-                    )
+                    name = sub_file_entry.name
+                    name_lower = name.lower() if name is not None else None
+
+                    matching_find_specs = find_specs_index.GetFindSpecs(name_lower)
+                    if matching_find_specs:
+                        yield from self._FindInFileEntry(
+                            sub_file_entry,
+                            matching_find_specs,
+                            segment_index,
+                            visited_directories=visited_directories,
+                            name=name,
+                            name_lower=name_lower,
+                        )
 
             except (errors.AccessError, errors.BackEndError):
                 pass
