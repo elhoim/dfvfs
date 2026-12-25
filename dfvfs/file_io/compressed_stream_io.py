@@ -81,11 +81,25 @@ class CompressedStream(stream_io.TransformStream):
 
     def _CloseTemporaryFile(self):
         """Closes the temporary file."""
-        if self._temporary_file:
-            self._temporary_file.close()
-            self._temporary_file = None
-
+        temporary_file = self._temporary_file
+        self._temporary_file = None
         self._temporary_file_size = 0
+
+        if temporary_file:
+            try:
+                temporary_file.close()
+            except OSError:
+                # Closing can fail if remaining data cannot be written, for example if
+                # the disk is full. The data is no longer needed.
+                pass
+
+    def _DisableTemporaryFile(self):
+        """Disables the temporary file.
+
+        The stream falls back to decompressing the data on every seek backwards.
+        """
+        self._use_temporary_file = False
+        self._CloseTemporaryFile()
 
     def _GetBufferSize(self):
         """Retrieves the compressed data read buffer size.
@@ -198,9 +212,7 @@ class CompressedStream(stream_io.TransformStream):
                 self._temporary_file.write(self._output_data)
 
             except OSError:
-                # Fall back to decompressing the stream on every seek backwards.
-                self._use_temporary_file = False
-                self._CloseTemporaryFile()
+                self._DisableTemporaryFile()
 
         return result
 
@@ -297,11 +309,16 @@ class CompressedStream(stream_io.TransformStream):
                 self._stream_size = self._output_stream_offset + self._output_data_size
                 break
 
-        if not self._temporary_file:
-            self._realign_offset = True
-            return super().read(size)
+        if self._temporary_file:
+            try:
+                # Note that seek can fail if remaining data cannot be written.
+                self._temporary_file.seek(self._current_offset, os.SEEK_SET)
+                data = self._temporary_file.read(size)
+                self._current_offset += len(data)
+                return data
 
-        self._temporary_file.seek(self._current_offset, os.SEEK_SET)
-        data = self._temporary_file.read(size)
-        self._current_offset += len(data)
-        return data
+            except OSError:
+                self._DisableTemporaryFile()
+
+        self._realign_offset = True
+        return super().read(size)
