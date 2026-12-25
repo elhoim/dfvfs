@@ -1,6 +1,7 @@
 """The resolver context object."""
 
 import collections
+import copy
 import hashlib
 import weakref
 
@@ -27,14 +28,16 @@ class Context:
         definitions.TYPE_INDICATOR_TSK_PARTITION: ("sector_size",),
     }
 
-    # The types of volumes that can be encrypted. Note that an encrypted APFS volume is
-    # unlocked when its file system is opened.
-    _ENCRYPTED_VOLUME_TYPE_INDICATORS = (
-        definitions.TYPE_INDICATORS_WITH_ENCRYPTION_SUPPORT
-        | frozenset([definitions.TYPE_INDICATOR_APFS])
+    # The types of volumes that are unlocked when their file system is opened.
+    _ENCRYPTED_VOLUME_TYPE_INDICATORS = frozenset(
+        [
+            definitions.TYPE_INDICATOR_APFS,
+            definitions.TYPE_INDICATOR_BDE,
+            definitions.TYPE_INDICATOR_LUKSDE,
+        ]
     )
 
-    # Maximum number of file-like and file system objects of volumes to keep open.
+    # Maximum number of file system objects of volumes to keep open.
     _MAXIMUM_NUMBER_OF_OPEN_VOLUMES = 16
 
     def __init__(self):
@@ -48,10 +51,12 @@ class Context:
         self._file_system_cache = weakref.WeakValueDictionary()
         self._mount_points = {}
         # Unlocking an encrypted volume is slow by design, hence maintain a (strong)
-        # reference to the most recently opened volumes that can be encrypted.
+        # reference to the file systems of the most recently opened volumes.
         self._open_volumes = collections.deque(
             maxlen=self._MAXIMUM_NUMBER_OF_OPEN_VOLUMES
         )
+        self._open_volumes_reference = weakref.ref(self._open_volumes)
+        self._object_context = None
 
     def _ContainsMount(self, root_value, mount_comparable):
         """Determines if a cached key references a mount point.
@@ -272,9 +277,6 @@ class Context:
 
         self._file_object_cache[identifier] = file_object
 
-        if path_spec.type_indicator in self._ENCRYPTED_VOLUME_TYPE_INDICATORS:
-            self._open_volumes.append(file_object)
-
     def CacheFileSystem(self, path_spec, file_system):
         """Caches a file system object based on a path specification.
 
@@ -293,7 +295,9 @@ class Context:
         self._file_system_cache[identifier] = file_system
 
         if path_spec.type_indicator in self._ENCRYPTED_VOLUME_TYPE_INDICATORS:
-            self._open_volumes.append(file_system)
+            open_volumes = self._open_volumes_reference()
+            if open_volumes is not None:
+                open_volumes.append(file_system)
 
     def DeregisterMountPoint(self, mount_point):
         """Deregisters a path specification mount point.
@@ -314,7 +318,10 @@ class Context:
         """Empties the caches."""
         self._file_object_cache.clear()
         self._file_system_cache.clear()
-        self._open_volumes.clear()
+
+        open_volumes = self._open_volumes_reference()
+        if open_volumes is not None:
+            open_volumes.clear()
 
     def GetFileObject(self, path_spec):
         """Retrieves a file-like object defined by path specification.
@@ -354,6 +361,27 @@ class Context:
         if not path_spec:
             path_spec = mount_manager.MountPointManager.GetMountPoint(mount_point)
         return path_spec
+
+    def GetObjectContext(self):
+        """Retrieves the resolver context for file-like and file system objects.
+
+        This context shares the caches and mount points but has no (strong) reference
+        to the open volumes. Otherwise an open volume and its resolver context would
+        reference each other, which the garbage collector cannot free, since libyal
+        objects do not support garbage collection.
+
+        Returns:
+          Context: resolver context.
+        """
+        if self._open_volumes is None:
+            return self
+
+        if self._object_context is None:
+            # pylint: disable=protected-access
+            self._object_context = copy.copy(self)
+            self._object_context._open_volumes = None
+
+        return self._object_context
 
     def RegisterMountPoint(self, mount_point, path_spec):
         """Registers a path specification mount point.
