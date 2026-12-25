@@ -247,8 +247,23 @@ class FileEntryFileObjectIO(FileObjectIO):
 class EncryptedVolumeFileObjectIO(FileObjectIO):
     """Base class for libyal encrypted volume file input/output (IO) objects."""
 
-    _OPEN_VOLUME_FUNCTION = None
-    _VOLUME_CLASS = None
+    _CLOSE_FILE_OBJECT = False
+    _GET_VOLUME_METHOD_NAME = None
+
+    def __init__(self, resolver_context, path_spec):
+        """Initializes a file input/output (IO) object.
+
+        Args:
+          resolver_context (Context): resolver context.
+          path_spec (PathSpec): a path specification.
+        """
+        super().__init__(resolver_context, path_spec)
+        self._file_system = None
+
+    def _Close(self):
+        """Closes the file-like object."""
+        super()._Close()
+        self._file_system = None
 
     def _OpenFileObject(self, path_spec):
         """Opens the file-like object defined by path specification.
@@ -262,18 +277,11 @@ class EncryptedVolumeFileObjectIO(FileObjectIO):
         Raises:
           PathSpecError: if the path specification is incorrect.
         """
-        if not path_spec.HasParent():
-            raise errors.PathSpecError("Unsupported path specification without parent.")
-
-        file_object = resolver.Resolver.OpenFileObject(
-            path_spec.parent, resolver_context=self._resolver_context
+        # Note that unlocking a volume is slow, hence use the volume of the file system.
+        self._file_system = resolver.Resolver.OpenFileSystem(
+            path_spec, resolver_context=self._resolver_context
         )
-        # pylint: disable=not-callable
-        volume = self._VOLUME_CLASS()
-        self._OPEN_VOLUME_FUNCTION(
-            volume, path_spec, file_object, resolver.Resolver.key_chain
-        )
-        return volume
+        return getattr(self._file_system, self._GET_VOLUME_METHOD_NAME)()
 
     @property
     def is_locked(self):

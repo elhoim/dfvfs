@@ -1,5 +1,6 @@
 """The resolver context object."""
 
+import collections
 import hashlib
 import weakref
 
@@ -26,6 +27,16 @@ class Context:
         definitions.TYPE_INDICATOR_TSK_PARTITION: ("sector_size",),
     }
 
+    # The types of volumes that can be encrypted. Note that an encrypted APFS volume is
+    # unlocked when its file system is opened.
+    _ENCRYPTED_VOLUME_TYPE_INDICATORS = (
+        definitions.TYPE_INDICATORS_WITH_ENCRYPTION_SUPPORT
+        | frozenset([definitions.TYPE_INDICATOR_APFS])
+    )
+
+    # Maximum number of file-like and file system objects of volumes to keep open.
+    _MAXIMUM_NUMBER_OF_OPEN_VOLUMES = 16
+
     def __init__(self):
         """Initializes the resolver context."""
         super().__init__()
@@ -36,6 +47,11 @@ class Context:
         self._file_object_cache = weakref.WeakValueDictionary()
         self._file_system_cache = weakref.WeakValueDictionary()
         self._mount_points = {}
+        # Unlocking an encrypted volume is slow by design, hence maintain a (strong)
+        # reference to the most recently opened volumes that can be encrypted.
+        self._open_volumes = collections.deque(
+            maxlen=self._MAXIMUM_NUMBER_OF_OPEN_VOLUMES
+        )
 
     def _ContainsMount(self, root_value, mount_comparable):
         """Determines if a cached key references a mount point.
@@ -256,6 +272,9 @@ class Context:
 
         self._file_object_cache[identifier] = file_object
 
+        if path_spec.type_indicator in self._ENCRYPTED_VOLUME_TYPE_INDICATORS:
+            self._open_volumes.append(file_object)
+
     def CacheFileSystem(self, path_spec, file_system):
         """Caches a file system object based on a path specification.
 
@@ -272,6 +291,9 @@ class Context:
             raise KeyError(f"File system already cached for identifier: {identifier!s}")
 
         self._file_system_cache[identifier] = file_system
+
+        if path_spec.type_indicator in self._ENCRYPTED_VOLUME_TYPE_INDICATORS:
+            self._open_volumes.append(file_system)
 
     def DeregisterMountPoint(self, mount_point):
         """Deregisters a path specification mount point.
@@ -292,6 +314,7 @@ class Context:
         """Empties the caches."""
         self._file_object_cache.clear()
         self._file_system_cache.clear()
+        self._open_volumes.clear()
 
     def GetFileObject(self, path_spec):
         """Retrieves a file-like object defined by path specification.

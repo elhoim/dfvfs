@@ -345,6 +345,61 @@ class ContextTest(shared_test_lib.BaseTestCase):
         resolver_context.DeregisterMountPoint("DEEP_MNT")
         self.assertIs(resolver_context.GetFileObject(deep_spec), deep_io)
 
+    def testKeepVolumeOpen(self):
+        """Tests that volumes that can be encrypted are kept open."""
+        test_path = self._GetTestFilePath(["luks1.raw"])
+        self._SkipIfPathNotExists(test_path)
+
+        os_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS, location=test_path
+        )
+        luksde_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_LUKSDE,
+            parent=os_path_spec,
+            password="luksde-TEST",
+        )
+        ext_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_EXT, location="/", parent=luksde_path_spec
+        )
+        resolver_context = context.Context()
+
+        file_object = resolver.Resolver.OpenFileObject(
+            luksde_path_spec, resolver_context=resolver_context
+        )
+        file_system = resolver.Resolver.OpenFileSystem(
+            luksde_path_spec, resolver_context=resolver_context
+        )
+        self.assertFalse(file_object.is_locked)
+        # The file-like object uses the unlocked volume of the file system.
+        self.assertIs(file_object._file_object, file_system.GetLUKSDEVolume())
+        self.assertIn(file_object, resolver_context._open_volumes)
+        self.assertIn(file_system, resolver_context._open_volumes)
+
+        # Without other references the volume remains open but its file system not.
+        resolver.Resolver.OpenFileSystem(
+            ext_path_spec, resolver_context=resolver_context
+        )
+        del file_object
+        del file_system
+        self.assertIsNone(resolver_context.GetFileSystem(ext_path_spec))
+        self.assertIsNotNone(resolver_context.GetFileObject(luksde_path_spec))
+        self.assertIsNotNone(resolver_context.GetFileSystem(luksde_path_spec))
+
+        # A path specification with other credentials is opened separately.
+        other_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_LUKSDE, parent=os_path_spec
+        )
+        self.assertIsNone(resolver_context.GetFileSystem(other_path_spec))
+        file_object = resolver.Resolver.OpenFileObject(
+            other_path_spec, resolver_context=resolver_context
+        )
+        self.assertTrue(file_object.is_locked)
+
+        del file_object
+        resolver_context.Empty()
+        self.assertIsNone(resolver_context.GetFileObject(luksde_path_spec))
+        self.assertIsNone(resolver_context.GetFileSystem(luksde_path_spec))
+
     def testMountPointErrors(self):
         """Tests RegisterMountPoint and DeregisterMountPoint error paths."""
         resolver_context = context.Context()
