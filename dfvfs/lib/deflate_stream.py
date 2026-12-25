@@ -261,12 +261,14 @@ class SeekableDeflateStream:
         data_parts = []
         while size is None or size > 0:
             block_offset, block_data = self._ReadBlock(offset)
-            data = block_data[block_offset:]
-            if size is not None:
-                data = data[:size]
-                size -= len(data)
+            end_offset = None if size is None else block_offset + size
+            # Note that slicing copies data, hence only slice the requested data.
+            data = block_data[block_offset:end_offset]
             if not data:
                 break
+
+            if size is not None:
+                size -= len(data)
 
             data_parts.append(data)
             offset += len(data)

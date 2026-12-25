@@ -274,7 +274,8 @@ class GzipCompressedStream:
     # The maximum size of the data read when checking for trailing padding.
     _MAXIMUM_PADDING_READ_SIZE = 64 * 1024
 
-    # The maximum combined uncompressed data cache size across all members.
+    # The maximum combined uncompressed data cache size across all members, except for
+    # the member that was used last.
     _MAXIMUM_TOTAL_CACHE_SIZE = 2 * 1024 * 1024
 
     # The maximum total uncompressed data size allowed across all members.
@@ -425,6 +426,9 @@ class GzipCompressedStream:
                         self._non_empty_members[-2].FlushCache()
 
                 next_member_offset = member.member_end_offset
+
+            if self._non_empty_members:
+                self._active_member = self._non_empty_members[-1]
 
             self._file_object = file_object
             succeeded = True

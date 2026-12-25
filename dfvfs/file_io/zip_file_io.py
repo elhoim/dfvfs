@@ -51,8 +51,8 @@ class ZipFile(file_io.FileIO):
         super().__init__(resolver_context, path_spec)
         self._current_offset = 0
         self._file_system = None
-        self._uncompressed_stream_size = None
         self._stream = None
+        self._uncompressed_stream_size = None
         self._zip_ext_file = None
         self._zip_file = None
         self._zip_info = None

@@ -2,15 +2,75 @@
 """Tests for the seekable DEFLATE compressed stream."""
 
 import io
+import os
 import random
 import unittest
-import unittest.mock
 import zlib
 
 from dfvfs.lib import deflate_stream
 from dfvfs.lib import errors
 
 from tests import test_lib as shared_test_lib
+
+
+class TestBlockData(bytes):
+    """Data of a block that keeps track of the size of the copied data.
+
+    Attributes:
+      copied_sizes (list[int]): sizes of the data that was copied.
+    """
+
+    def __init__(self, unused_data):
+        """Initializes data of a block."""
+        super().__init__()
+        self.copied_sizes = []
+
+    def __getitem__(self, key):
+        """Retrieves part of the data.
+
+        Args:
+          key (int|slice): index or range of the data.
+
+        Returns:
+          int|bytes: part of the data.
+        """
+        data = super().__getitem__(key)
+        if isinstance(key, slice):
+            self.copied_sizes.append(len(data))
+        return data
+
+
+class TestFileObject(io.BytesIO):
+    """File-like object that keeps track of seeks.
+
+    Attributes:
+      seek_offsets (list[int]): offsets passed to seek.
+    """
+
+    def __init__(self, data):
+        """Initializes a file-like object.
+
+        Args:
+          data (bytes): data.
+        """
+        super().__init__(data)
+        self.seek_offsets = []
+
+    # pylint: disable=invalid-name
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        """Seeks to an offset within the file-like object.
+
+        Args:
+          offset (int): offset to seek to.
+          whence (Optional(int)): value that indicates whether offset is an absolute
+              or relative position within the file.
+
+        Returns:
+          int: new offset.
+        """
+        self.seek_offsets.append(offset)
+        return super().seek(offset, whence)
 
 
 class SeekableDeflateStreamTest(shared_test_lib.BaseTestCase):
@@ -42,7 +102,7 @@ class SeekableDeflateStreamTest(shared_test_lib.BaseTestCase):
         Returns:
           SeekableDeflateStream: stream.
         """
-        file_object = io.BytesIO(b"".join([b"HEADER", compressed_data, b"FOOTER"]))
+        file_object = TestFileObject(b"".join([b"HEADER", compressed_data, b"FOOTER"]))
         stream = deflate_stream.SeekableDeflateStream(file_object, 6, **kwargs)
         stream._block_size = block_size
         return stream
@@ -105,16 +165,26 @@ class SeekableDeflateStreamTest(shared_test_lib.BaseTestCase):
         setattr(stream, "_MAXIMUM_CACHE_SIZE", 0)
         stream.ReadToEnd()
 
-        file_object = unittest.mock.Mock(wraps=stream._file_object)
-        stream._file_object = file_object
+        seek_offsets = stream._file_object.seek_offsets
+        seek_offsets.clear()
 
         self.assertEqual(
             stream.ReadAtOffset(61440, size=16), self._uncompressed_data[61440:61456]
         )
-        file_object.seek.assert_called_once()
-        self.assertGreater(
-            file_object.seek.call_args.args[0], len(self._compressed_data) // 2
+        self.assertEqual(len(seek_offsets), 1)
+        self.assertGreater(seek_offsets[0], len(self._compressed_data) // 2)
+
+    def testReadAtOffsetCopiesRequestedData(self):
+        """Tests the ReadAtOffset function only copies the requested data."""
+        stream = self._CreateStream(self._compressed_data)
+        stream.ReadAtOffset(0, size=16)
+
+        block_data = TestBlockData(stream._blocks[0])
+        stream._blocks[0] = block_data
+        self.assertEqual(
+            stream.ReadAtOffset(100, size=16), self._uncompressed_data[100:116]
         )
+        self.assertEqual(block_data.copied_sizes, [16])
 
     def testReadCorruptedData(self):
         """Tests reading corrupted data."""

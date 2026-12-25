@@ -630,6 +630,13 @@ class GzipCompressedStreamTest(shared_test_lib.BaseTestCase):
         setattr(budget_stream, "_MAXIMUM_TOTAL_CACHE_SIZE", 4096)
         budget_stream.Open(budget_file_object)
         try:
+            # Reading another member releases the data of the last member.
+            last_member = budget_stream._members[-1]
+            self.assertEqual(len(last_member._stream._blocks), 1)
+            self.assertEqual(budget_stream.read(16), multi_member_payloads[0][:16])
+            self.assertEqual(len(last_member._stream._blocks), 0)
+
+            budget_stream.seek(0, os.SEEK_SET)
             self.assertEqual(budget_stream.read(), b"".join(multi_member_payloads))
             total_cached = sum(
                 len(data)
