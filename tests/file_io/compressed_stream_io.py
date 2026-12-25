@@ -591,6 +591,7 @@ class TestCompressedStream(compressed_stream_io.CompressedStream):
       buffer_size (int): size of the write buffer of the temporary file.
       raise_on_transform (bool): True if decompressing data should fail.
       reset_calls (int): number of times decompression was started.
+      transform_calls (int): number of times data was decompressed.
     """
 
     # The size of the compressed data buffer.
@@ -608,6 +609,7 @@ class TestCompressedStream(compressed_stream_io.CompressedStream):
         self.buffer_size = 0
         self.raise_on_transform = False
         self.reset_calls = 0
+        self.transform_calls = 0
 
     def _OpenTemporaryFile(self):
         """Opens the temporary file."""
@@ -638,6 +640,7 @@ class TestCompressedStream(compressed_stream_io.CompressedStream):
         if self.raise_on_transform:
             raise OSError("Unable to decompress data.")
 
+        self.transform_calls += 1
         return super()._TransformData(input_data, finalize=finalize)
 
 
@@ -759,6 +762,25 @@ class CompressedStreamTemporaryFileTest(test_lib.SyslogTestCase):
                 self.assertEqual(file_object.get_size(), 65536)
                 self._TestRandomAccess(file_object)
                 self.assertIsNone(file_object._temporary_file)
+
+    def testReadWithFullDisk(self):
+        """Tests that a full disk does not decompress more data than needed."""
+        file_object = self._OpenCompressedStream()
+        self.assertEqual(file_object.get_size(), 65536)
+        number_of_calls = file_object.transform_calls
+
+        file_object = self._OpenCompressedStream()
+        file_object.available_size = 20000
+        file_object.buffer_size = 16
+        self.assertEqual(file_object.read(20000), self._uncompressed_data[:20000])
+        file_object.seek(0, os.SEEK_SET)
+        self.assertEqual(file_object.read(16), self._uncompressed_data[:16])
+        self.assertIsNotNone(file_object._temporary_file)
+
+        file_object.transform_calls = 0
+        self.assertEqual(file_object.read(24000), self._uncompressed_data[16:24016])
+        self.assertIsNone(file_object._temporary_file)
+        self.assertLess(file_object.transform_calls, number_of_calls)
 
     def testCloseWithFullDisk(self):
         """Tests closing if the last data of the temporary file cannot be written."""

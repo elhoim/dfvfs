@@ -304,7 +304,11 @@ class CompressedStream(stream_io.TransformStream):
         if size is not None and size >= 0:
             end_offset = self._current_offset + size
 
-        while end_offset is None or self._temporary_file_size < end_offset:
+        # Note that reading the next chunk closes the temporary file if the data cannot
+        # be written.
+        while self._temporary_file and (
+            end_offset is None or self._temporary_file_size < end_offset
+        ):
             if not self._ReadNextTransformChunk():
                 self._stream_size = self._output_stream_offset + self._output_data_size
                 break
