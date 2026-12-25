@@ -7,6 +7,8 @@ import zipfile
 import zlib
 
 from dfvfs.file_io import file_io
+from dfvfs.lib import deflate_stream
+from dfvfs.lib import errors
 from dfvfs.resolver import resolver
 
 
@@ -26,6 +28,7 @@ class ZipFile(file_io.FileIO):
         lzma.LZMAError,
         zipfile.BadZipFile,
         zlib.error,
+        errors.BackEndError,
     )
 
     # Exceptions raised by zipfile when opening an entry, where RuntimeError
@@ -49,6 +52,7 @@ class ZipFile(file_io.FileIO):
         self._current_offset = 0
         self._file_system = None
         self._uncompressed_stream_size = None
+        self._stream = None
         self._zip_ext_file = None
         self._zip_file = None
         self._zip_info = None
@@ -59,6 +63,7 @@ class ZipFile(file_io.FileIO):
             self._zip_ext_file.close()
             self._zip_ext_file = None
 
+        self._stream = None
         self._zip_file = None
         self._zip_info = None
         self._file_system = None
@@ -131,6 +136,20 @@ class ZipFile(file_io.FileIO):
         self._zip_file = zip_file
         self._zip_info = zip_info
         self._zip_ext_file = zip_ext_file
+        self._stream = zip_ext_file
+
+        if zip_info.compress_type == zipfile.ZIP_DEFLATED:
+            # ZipExtFile decompresses all preceding data on every seek backwards. Note
+            # that its file object is positioned at the start of the compressed data
+            # and protects against concurrent access.
+            # pylint: disable=protected-access
+            self._stream = deflate_stream.SeekableDeflateStream(
+                zip_ext_file._fileobj,
+                zip_ext_file._fileobj.tell(),
+                checksum=zip_info.CRC,
+                compressed_data_size=zip_info.compress_size,
+                maximum_uncompressed_size=zip_info.file_size,
+            )
 
         self._uncompressed_stream_size = self._zip_info.file_size
 
@@ -165,7 +184,7 @@ class ZipFile(file_io.FileIO):
             size = remaining_size
 
         try:
-            uncompressed_data = self._zip_ext_file.read(size)
+            uncompressed_data = self._stream.read(size)
             self._current_offset += len(uncompressed_data)
         except self._READ_EXCEPTIONS as exception:
             raise OSError(f"Unable to read ZIP file with error: {exception!s}")
@@ -198,7 +217,7 @@ class ZipFile(file_io.FileIO):
 
         if offset < self._uncompressed_stream_size:
             try:
-                self._zip_ext_file.seek(offset, os.SEEK_SET)
+                self._stream.seek(offset, os.SEEK_SET)
             except self._READ_EXCEPTIONS as exception:
                 raise OSError(f"Unable to seek ZIP file with error: {exception!s}")
 
