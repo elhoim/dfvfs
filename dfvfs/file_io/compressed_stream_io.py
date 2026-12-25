@@ -1,5 +1,8 @@
 """The compressed stream file-like object implementation."""
 
+import os
+import tempfile
+
 from dfvfs.compression import manager as compression_manager
 from dfvfs.file_io import stream_io
 from dfvfs.lib import definitions
@@ -8,10 +11,19 @@ from dfvfs.resolver import resolver
 
 
 class CompressedStream(stream_io.TransformStream):
-    """File input/output (IO) object of a compressed stream."""
+    """File input/output (IO) object of a compressed stream.
+
+    A compressed stream can only be decompressed from start to end. To prevent having to
+    decompress the stream again on every seek backwards, the uncompressed data is stored
+    in a temporary file as soon as the stream is decompressed a second time or to
+    determine its size. The temporary file is kept in memory if it is small.
+    """
 
     # The size of the compressed data buffer.
     _COMPRESSED_DATA_BUFFER_SIZE = 64 * 1024
+
+    # Maximum size of the uncompressed data to keep in memory instead of on disk.
+    _MAXIMUM_TEMPORARY_FILE_SIZE_IN_MEMORY = 32 * 1024 * 1024
 
     # Maximum uncompressed bytes produced per decompression step.
     _MAXIMUM_UNCOMPRESSED_DATA_SIZE = 8 * 1024 * 1024
@@ -37,11 +49,43 @@ class CompressedStream(stream_io.TransformStream):
         super().__init__(resolver_context, path_spec)
         self._compression_method = None
         self._strip_xz_padding = False
+        self._temporary_file = None
+        self._temporary_file_size = 0
+        self._use_temporary_file = True
+
+    def _AlignStreamOffset(self, target_stream_offset):
+        """Aligns the stream with the target output offset.
+
+        Args:
+          target_stream_offset (int): target offset relative to the start of the
+              output stream.
+
+        Returns:
+          bool: True if the target offset lies within the stream, False if end
+              of stream was reached before the target offset.
+        """
+        if (
+            self._transformer
+            and not self._temporary_file
+            and target_stream_offset < self._output_stream_offset
+        ):
+            self._OpenTemporaryFile()
+
+        return super()._AlignStreamOffset(target_stream_offset)
 
     def _Close(self):
         """Closes the file-like object."""
+        self._CloseTemporaryFile()
         self._strip_xz_padding = False
         super()._Close()
+
+    def _CloseTemporaryFile(self):
+        """Closes the temporary file."""
+        if self._temporary_file:
+            self._temporary_file.close()
+            self._temporary_file = None
+
+        self._temporary_file_size = 0
 
     def _GetBufferSize(self):
         """Retrieves the compressed data read buffer size.
@@ -50,6 +94,24 @@ class CompressedStream(stream_io.TransformStream):
           int: buffer size in bytes.
         """
         return self._COMPRESSED_DATA_BUFFER_SIZE
+
+    def _GetStreamSize(self):
+        """Determines the total size of the uncompressed data stream.
+
+        Returns:
+          int: uncompressed data stream size in bytes.
+        """
+        if not self._temporary_file:
+            self._OpenTemporaryFile()
+            return super()._GetStreamSize()
+
+        while self._ReadNextTransformChunk():
+            pass
+
+        if self._temporary_file:
+            return self._temporary_file_size
+
+        return super()._GetStreamSize()
 
     def _GetTransformer(self):
         """Retrieves the decompressor.
@@ -102,6 +164,45 @@ class CompressedStream(stream_io.TransformStream):
             return False
 
         return True
+
+    def _OpenTemporaryFile(self):
+        """Opens the temporary file.
+
+        Note that the transformer must be reset after opening the temporary file.
+        """
+        if self._use_temporary_file:
+            # pylint: disable=consider-using-with
+            self._temporary_file = tempfile.SpooledTemporaryFile(
+                max_size=self._MAXIMUM_TEMPORARY_FILE_SIZE_IN_MEMORY
+            )
+
+    def _ReadNextTransformChunk(self):
+        """Reads and decompresses the next chunk into the output buffer.
+
+        Returns:
+          bool: True if output data was produced or input was consumed and
+              further chunks may follow, False when end of stream is reached.
+        """
+        succeeded = False
+        try:
+            result = super()._ReadNextTransformChunk()
+            succeeded = True
+        finally:
+            if not succeeded:
+                self._CloseTemporaryFile()
+
+        if self._temporary_file and self._output_data_size > 0:
+            self._temporary_file_size += self._output_data_size
+            try:
+                self._temporary_file.seek(0, os.SEEK_END)
+                self._temporary_file.write(self._output_data)
+
+            except OSError:
+                # Fall back to decompressing the stream on every seek backwards.
+                self._use_temporary_file = False
+                self._CloseTemporaryFile()
+
+        return result
 
     def _Open(self):
         """Opens the file-like object.
@@ -158,3 +259,49 @@ class CompressedStream(stream_io.TransformStream):
         return self._transformer.Decompress(
             input_data, max_length=self._MAXIMUM_UNCOMPRESSED_DATA_SIZE
         )
+
+    # Note: that the following functions do not follow the style guide
+    # because they are part of the file-like object interface.
+    # pylint: disable=invalid-name
+
+    def read(self, size=None):
+        """Reads bytes from the file-like object at the current offset.
+
+        The function will read a specified number of bytes or all of the remaining
+        data if no size was specified.
+
+        Args:
+          size (Optional[int]): number of bytes to read, where None or negative
+              is all remaining data.
+
+        Returns:
+          bytes: data read.
+
+        Raises:
+          OSError: if the read failed.
+        """
+        # Note that the parent class handles the error cases.
+        if (
+            not self._temporary_file
+            or self._current_offset < 0
+            or (self._stream_size is not None and self._stream_size < 0)
+        ):
+            return super().read(size)
+
+        end_offset = None
+        if size is not None and size >= 0:
+            end_offset = self._current_offset + size
+
+        while end_offset is None or self._temporary_file_size < end_offset:
+            if not self._ReadNextTransformChunk():
+                self._stream_size = self._output_stream_offset + self._output_data_size
+                break
+
+        if not self._temporary_file:
+            self._realign_offset = True
+            return super().read(size)
+
+        self._temporary_file.seek(self._current_offset, os.SEEK_SET)
+        data = self._temporary_file.read(size)
+        self._current_offset += len(data)
+        return data

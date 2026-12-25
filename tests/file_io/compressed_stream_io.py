@@ -4,7 +4,10 @@
 import bz2
 import lzma
 import os
+import random
+import tempfile
 import unittest
+import unittest.mock
 import zlib
 
 from dfvfs.file_io import compressed_stream_io
@@ -538,6 +541,149 @@ class XZCompressedStreamTest(test_lib.SyslogTestCase):
         lazy_stream.seek(0, os.SEEK_SET)
         self.assertEqual(lazy_stream.read(32), first_chunk + second_chunk)
         lazy_stream.close()
+
+
+class CompressedStreamTemporaryFileTest(test_lib.SyslogTestCase):
+    """Tests the temporary file of a compressed stream file-like object."""
+
+    # pylint: disable=protected-access
+
+    def setUp(self):
+        """Sets up the needed objects used throughout the test."""
+        self._resolver_context = context.Context()
+        self._uncompressed_data = random.Random(0).randbytes(65536)
+
+    def tearDown(self):
+        """Cleans up the needed objects used throughout the test."""
+        self._resolver_context.Empty()
+
+    def _OpenCompressedStream(self):
+        """Opens a compressed stream that is decompressed in multiple steps.
+
+        Returns:
+          CompressedStream: compressed stream file-like object, where the reset_calls
+              attribute contains the number of times decompression was started.
+        """
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_COMPRESSED_STREAM,
+            compression_method=definitions.COMPRESSION_METHOD_XZ,
+            parent=fake_path_spec.FakePathSpec(location="/file.xz"),
+        )
+        file_object = compressed_stream_io.CompressedStream(
+            self._resolver_context, path_spec
+        )
+        parent_file_object = fake_file_io.FakeFile(
+            self._resolver_context,
+            path_spec.parent,
+            lzma.compress(self._uncompressed_data),
+        )
+        parent_file_object.Open()
+
+        self._resolver_context.CacheFileObject(path_spec.parent, parent_file_object)
+        file_object.Open()
+        self._resolver_context.Empty()
+
+        file_object._COMPRESSED_DATA_BUFFER_SIZE = 4096
+        file_object.reset_calls = 0
+
+        original_reset = file_object._ResetTransformState
+
+        def _CountingReset():
+            """Counts the number of times decompression was started."""
+            file_object.reset_calls += 1
+            original_reset()
+
+        file_object._ResetTransformState = _CountingReset
+        return file_object
+
+    def _TestRandomAccess(self, file_object):
+        """Tests random access.
+
+        Args:
+          file_object (CompressedStream): compressed stream file-like object.
+        """
+        generator = random.Random(1)
+        for _ in range(64):
+            offset = generator.randrange(65536)
+            size = generator.randrange(8192)
+            file_object.seek(offset, os.SEEK_SET)
+            self.assertEqual(
+                file_object.read(size), self._uncompressed_data[offset : offset + size]
+            )
+            self.assertEqual(file_object.get_offset(), min(offset + size, 65536))
+
+        file_object.seek(100, os.SEEK_SET)
+        self.assertEqual(file_object.read(), self._uncompressed_data[100:])
+        self.assertEqual(file_object.read(), b"")
+        self.assertEqual(file_object.get_size(), 65536)
+
+    def testReadSequential(self):
+        """Tests that sequential reads do not use a temporary file."""
+        file_object = self._OpenCompressedStream()
+
+        self.assertEqual(file_object.read(40000), self._uncompressed_data[:40000])
+        self.assertEqual(file_object.read(), self._uncompressed_data[40000:])
+        self.assertEqual(file_object.reset_calls, 1)
+        self.assertIsNone(file_object._temporary_file)
+
+    def testReadRandomAccess(self):
+        """Tests that random access decompresses the stream at most twice."""
+        file_object = self._OpenCompressedStream()
+        self._TestRandomAccess(file_object)
+        self.assertEqual(file_object.reset_calls, 2)
+        self.assertIsNotNone(file_object._temporary_file)
+
+        file_object._Close()
+        self.assertIsNone(file_object._temporary_file)
+
+        # Determining the size stores the uncompressed data.
+        file_object = self._OpenCompressedStream()
+        self.assertEqual(file_object.get_size(), 65536)
+        self._TestRandomAccess(file_object)
+        self.assertEqual(file_object.reset_calls, 1)
+
+        # Determining the size after reading.
+        file_object = self._OpenCompressedStream()
+        self.assertEqual(file_object.read(20000), self._uncompressed_data[:20000])
+        file_object.seek(0, os.SEEK_SET)
+        self.assertEqual(file_object.read(16), self._uncompressed_data[:16])
+        self.assertEqual(file_object.get_size(), 65536)
+        self.assertEqual(file_object.read(16), self._uncompressed_data[16:32])
+        self.assertEqual(file_object.reset_calls, 2)
+
+    def testReadWithoutTemporaryFile(self):
+        """Tests the fallback if the temporary file cannot be used."""
+        with unittest.mock.patch.object(
+            tempfile.SpooledTemporaryFile, "write", side_effect=OSError
+        ):
+            file_object = self._OpenCompressedStream()
+            self._TestRandomAccess(file_object)
+            self.assertGreater(file_object.reset_calls, 2)
+            self.assertIsNone(file_object._temporary_file)
+
+            file_object = self._OpenCompressedStream()
+            self.assertEqual(file_object.get_size(), 65536)
+            self._TestRandomAccess(file_object)
+            self.assertIsNone(file_object._temporary_file)
+
+    def testReadAfterError(self):
+        """Tests that an error discards the temporary file."""
+        file_object = self._OpenCompressedStream()
+        self.assertEqual(file_object.read(20000), self._uncompressed_data[:20000])
+        file_object.seek(0, os.SEEK_SET)
+        self.assertEqual(file_object.read(16), self._uncompressed_data[:16])
+        self.assertIsNotNone(file_object._temporary_file)
+
+        with unittest.mock.patch.object(
+            file_object, "_TransformData", side_effect=OSError
+        ):
+            with self.assertRaises(OSError):
+                file_object.read()
+
+        self.assertIsNone(file_object._temporary_file)
+        self.assertEqual(file_object.get_offset(), 16)
+        self.assertEqual(file_object.read(), self._uncompressed_data[16:])
+        self._TestRandomAccess(file_object)
 
 
 class ZlibCompressedStreamTest(test_lib.SyslogTestCase):
