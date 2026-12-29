@@ -7,6 +7,7 @@ from dfvfs.lib import errors
 from dfvfs.lib import tsk_image
 from dfvfs.path import tsk_path_spec
 from dfvfs.resolver import resolver
+from dfvfs.vfs import extent
 from dfvfs.vfs import file_system
 from dfvfs.vfs import tsk_file_entry
 
@@ -15,6 +16,18 @@ class TSKFileSystem(file_system.FileSystem):
     """File system that uses pytsk3."""
 
     TYPE_INDICATOR = definitions.TYPE_INDICATOR_TSK
+
+    _MAXIMUM_INODE = 0xFFFFFFFFFFFFFFFF
+
+    _NTFS_METADATA_FILE_LOCATIONS = (
+        "/$MFT",
+        "/$MFTMirr",
+        "/$LogFile",
+        "/$Bitmap",
+        "/$Boot",
+        "/$AttrDef",
+        "/$UpCase",
+    )
 
     def __init__(self, resolver_context, path_spec):
         """Initializes a file system.
@@ -78,11 +91,15 @@ class TSKFileSystem(file_system.FileSystem):
 
         try:
             if inode is not None:
+                if not self._IsValidIdentifier(inode, self._MAXIMUM_INODE):
+                    return False
                 tsk_file = self._tsk_file_system.open_meta(inode=inode)
             elif location is not None:
+                if not self._IsValidLocation(location):
+                    return False
                 tsk_file = self._tsk_file_system.open(location)
 
-        except OSError:
+        except (OSError, OverflowError):
             pass
 
         return tsk_file is not None
@@ -100,6 +117,18 @@ class TSKFileSystem(file_system.FileSystem):
         tsk_file = None
         inode = getattr(path_spec, "inode", None)
         location = getattr(path_spec, "location", None)
+
+        if inode is not None and not self._IsValidIdentifier(
+            inode, self._MAXIMUM_INODE
+        ):
+            return None
+
+        if (
+            inode is None
+            and location is not None
+            and not self._IsValidLocation(location)
+        ):
+            return None
 
         root_inode = self.GetRootInode()
         if inode is not None:
@@ -126,7 +155,7 @@ class TSKFileSystem(file_system.FileSystem):
             elif location is not None:
                 tsk_file = self._tsk_file_system.open(location)
 
-        except OSError:
+        except (OSError, OverflowError):
             pass
 
         if tsk_file is None:
@@ -161,6 +190,48 @@ class TSKFileSystem(file_system.FileSystem):
             )
 
         return self._tsk_fs_type
+
+    def GetMetadataExtents(self):
+        """Retrieves the file system metadata extents.
+
+        Returns:
+          list[Extent]: file system metadata extents.
+        """
+        extents = []
+        if self.IsNTFS():
+            for location in self._NTFS_METADATA_FILE_LOCATIONS:
+                path_spec = tsk_path_spec.TSKPathSpec(
+                    location=location, parent=self._path_spec.parent
+                )
+                file_entry = self.GetFileEntryByPathSpec(path_spec)
+                if not file_entry:
+                    continue
+
+                for file_extent in file_entry.GetExtents():
+                    extent_type = (
+                        definitions.EXTENT_TYPE_FILE_SYSTEM_METADATA
+                        if file_extent.extent_type == definitions.EXTENT_TYPE_DATA
+                        else file_extent.extent_type
+                    )
+                    extents.append(
+                        extent.Extent(
+                            extent_type=extent_type,
+                            offset=file_extent.offset,
+                            size=file_extent.size,
+                        )
+                    )
+            return extents
+
+        root_file_entry = self.GetRootFileEntry()
+        if not root_file_entry:
+            return extents
+
+        for sub_file_entry in root_file_entry.sub_file_entries:
+            if sub_file_entry.entry_type is not None:
+                continue
+            extents.extend(sub_file_entry.GetExtents())
+
+        return extents
 
     def GetRootFileEntry(self):
         """Retrieves the root file entry.
@@ -215,8 +286,15 @@ class TSKFileSystem(file_system.FileSystem):
         location = getattr(path_spec, "location", None)
 
         if inode is not None:
-            tsk_file = self._tsk_file_system.open_meta(inode=inode)
+            if not self._IsValidIdentifier(inode, self._MAXIMUM_INODE):
+                return None
+            try:
+                tsk_file = self._tsk_file_system.open_meta(inode=inode)
+            except OverflowError:
+                return None
         elif location is not None:
+            if not self._IsValidLocation(location):
+                return None
             tsk_file = self._tsk_file_system.open(location)
         else:
             raise errors.PathSpecError("Path specification missing inode and location.")
