@@ -6,6 +6,7 @@ from dfvfs.lib import definitions
 from dfvfs.lib import errors
 from dfvfs.path import ntfs_path_spec
 from dfvfs.resolver import resolver
+from dfvfs.vfs import extent
 from dfvfs.vfs import file_system
 from dfvfs.vfs import ntfs_file_entry
 
@@ -19,6 +20,18 @@ class NTFSFileSystem(file_system.FileSystem):
     PATH_SEPARATOR = "\\"
 
     TYPE_INDICATOR = definitions.TYPE_INDICATOR_NTFS
+
+    _MAXIMUM_MFT_ENTRY = 0x7FFFFFFF
+
+    _METADATA_FILE_LOCATIONS = (
+        "\\$MFT",
+        "\\$MFTMirr",
+        "\\$LogFile",
+        "\\$Bitmap",
+        "\\$Boot",
+        "\\$AttrDef",
+        "\\$UpCase",
+    )
 
     def __init__(self, resolver_context, path_spec):
         """Initializes a file system object.
@@ -37,7 +50,9 @@ class NTFSFileSystem(file_system.FileSystem):
         Raises:
           OSError: if the close failed.
         """
-        self._fsntfs_volume = None
+        if self._fsntfs_volume is not None:
+            self._fsntfs_volume.close()
+            self._fsntfs_volume = None
         self._file_object = None
 
     def _Open(self, mode="rb"):
@@ -85,18 +100,42 @@ class NTFSFileSystem(file_system.FileSystem):
         mft_attribute = getattr(path_spec, "mft_attribute", None)
         mft_entry = getattr(path_spec, "mft_entry", None)
 
+        if mft_attribute is not None and not self._IsValidIdentifier(
+            mft_attribute, self._MAXIMUM_MFT_ENTRY
+        ):
+            return False
+
         try:
             if mft_attribute is not None and mft_entry is not None:
+                if not self._IsValidIdentifier(mft_entry, self._MAXIMUM_MFT_ENTRY):
+                    return False
                 fsntfs_file_entry = self._fsntfs_volume.get_file_entry(mft_entry)
             elif location is not None:
+                if not self._IsValidLocation(location):
+                    return False
                 fsntfs_file_entry = self._fsntfs_volume.get_file_entry_by_path(location)
             elif mft_entry is not None:
+                if not self._IsValidIdentifier(mft_entry, self._MAXIMUM_MFT_ENTRY):
+                    return False
                 fsntfs_file_entry = self._fsntfs_volume.get_file_entry(mft_entry)
 
         except OSError as exception:
             raise errors.BackEndError(exception)
 
-        return fsntfs_file_entry is not None
+        if fsntfs_file_entry is None:
+            return False
+
+        if mft_attribute is not None:
+            number_of_attributes = getattr(
+                fsntfs_file_entry, "number_of_attributes", None
+            )
+            if (
+                number_of_attributes is not None
+                and mft_attribute >= number_of_attributes
+            ):
+                return False
+
+        return True
 
     def GetFileEntryByPathSpec(self, path_spec):
         """Retrieves a file entry for a path specification.
@@ -117,11 +156,22 @@ class NTFSFileSystem(file_system.FileSystem):
         mft_attribute = getattr(path_spec, "mft_attribute", None)
         mft_entry = getattr(path_spec, "mft_entry", None)
 
+        if mft_attribute is not None and not self._IsValidIdentifier(
+            mft_attribute, self._MAXIMUM_MFT_ENTRY
+        ):
+            return None
+
         if mft_attribute is not None and mft_entry is not None:
+            if not self._IsValidIdentifier(mft_entry, self._MAXIMUM_MFT_ENTRY):
+                return None
             is_root = mft_entry == self.MFT_ENTRY_ROOT_DIRECTORY
         elif location is not None:
+            if not self._IsValidLocation(location):
+                return None
             is_root = location == self.LOCATION_ROOT
         elif mft_entry is not None:
+            if not self._IsValidIdentifier(mft_entry, self._MAXIMUM_MFT_ENTRY):
+                return None
             is_root = mft_entry == self.MFT_ENTRY_ROOT_DIRECTORY
         else:
             is_root = False
@@ -135,6 +185,16 @@ class NTFSFileSystem(file_system.FileSystem):
             if fsntfs_file_entry is None:
                 return None
 
+            if mft_attribute is not None:
+                number_of_attributes = getattr(
+                    fsntfs_file_entry, "number_of_attributes", None
+                )
+                if (
+                    number_of_attributes is not None
+                    and mft_attribute >= number_of_attributes
+                ):
+                    return None
+
             return ntfs_file_entry.NTFSFileEntry(
                 self._resolver_context,
                 self,
@@ -145,10 +205,14 @@ class NTFSFileSystem(file_system.FileSystem):
 
         try:
             if mft_attribute is not None and mft_entry is not None:
+                if not self._IsValidIdentifier(mft_entry, self._MAXIMUM_MFT_ENTRY):
+                    return None
                 fsntfs_file_entry = self._fsntfs_volume.get_file_entry(mft_entry)
             elif location is not None:
                 fsntfs_file_entry = self._fsntfs_volume.get_file_entry_by_path(location)
             elif mft_entry is not None:
+                if not self._IsValidIdentifier(mft_entry, self._MAXIMUM_MFT_ENTRY):
+                    return None
                 fsntfs_file_entry = self._fsntfs_volume.get_file_entry(mft_entry)
 
         except OSError as exception:
@@ -156,6 +220,16 @@ class NTFSFileSystem(file_system.FileSystem):
 
         if fsntfs_file_entry is None:
             return None
+
+        if mft_attribute is not None:
+            number_of_attributes = getattr(
+                fsntfs_file_entry, "number_of_attributes", None
+            )
+            if (
+                number_of_attributes is not None
+                and mft_attribute >= number_of_attributes
+            ):
+                return None
 
         return ntfs_file_entry.NTFSFileEntry(
             self._resolver_context, self, path_spec, fsntfs_file_entry=fsntfs_file_entry
@@ -180,18 +254,70 @@ class NTFSFileSystem(file_system.FileSystem):
         mft_attribute = getattr(path_spec, "mft_attribute", None)
         mft_entry = getattr(path_spec, "mft_entry", None)
 
+        if mft_attribute is not None and not self._IsValidIdentifier(
+            mft_attribute, self._MAXIMUM_MFT_ENTRY
+        ):
+            return None
+
         if mft_attribute is not None and mft_entry is not None:
+            if not self._IsValidIdentifier(mft_entry, self._MAXIMUM_MFT_ENTRY):
+                return None
             fsntfs_file_entry = self._fsntfs_volume.get_file_entry(mft_entry)
         elif location is not None:
+            if not self._IsValidLocation(location):
+                return None
             fsntfs_file_entry = self._fsntfs_volume.get_file_entry_by_path(location)
         elif mft_entry is not None:
+            if not self._IsValidIdentifier(mft_entry, self._MAXIMUM_MFT_ENTRY):
+                return None
             fsntfs_file_entry = self._fsntfs_volume.get_file_entry(mft_entry)
         else:
             raise errors.PathSpecError(
                 "Path specification missing location and MFT entry."
             )
 
+        if fsntfs_file_entry is not None and mft_attribute is not None:
+            number_of_attributes = getattr(
+                fsntfs_file_entry, "number_of_attributes", None
+            )
+            if (
+                number_of_attributes is not None
+                and mft_attribute >= number_of_attributes
+            ):
+                return None
+
         return fsntfs_file_entry
+
+    def GetMetadataExtents(self):
+        """Retrieves the file system metadata extents.
+
+        Returns:
+          list[Extent]: file system metadata extents.
+        """
+        extents = []
+        for location in self._METADATA_FILE_LOCATIONS:
+            path_spec = ntfs_path_spec.NTFSPathSpec(
+                location=location, parent=self._path_spec.parent
+            )
+            file_entry = self.GetFileEntryByPathSpec(path_spec)
+            if not file_entry:
+                continue
+
+            for file_extent in file_entry.GetExtents():
+                extent_type = (
+                    definitions.EXTENT_TYPE_FILE_SYSTEM_METADATA
+                    if file_extent.extent_type == definitions.EXTENT_TYPE_DATA
+                    else file_extent.extent_type
+                )
+                extents.append(
+                    extent.Extent(
+                        extent_type=extent_type,
+                        offset=file_extent.offset,
+                        size=file_extent.size,
+                    )
+                )
+
+        return extents
 
     def GetRootFileEntry(self):
         """Retrieves the root file entry.

@@ -34,19 +34,6 @@ class SQLiteDatabaseFile:
         if getattr(self, "_connection", None) or getattr(self, "_temp_file_path", ""):
             self.Close()
 
-    @classmethod
-    def QuoteIdentifier(cls, identifier):
-        """Quotes a SQLite identifier safely using double quotes.
-
-        Args:
-          identifier (str): SQLite table or column identifier.
-
-        Returns:
-          str: double-quoted SQLite identifier.
-        """
-        escaped_identifier = identifier.replace('"', '""')
-        return f'"{escaped_identifier:s}"'
-
     def Close(self):
         """Closes the database file object.
 
@@ -126,7 +113,7 @@ class SQLiteDatabaseFile:
         if not self._connection:
             raise OSError("Not opened.")
 
-        if not column_name:
+        if not table_name or not column_name:
             return False
 
         table_name_key = table_name.lower()
@@ -230,7 +217,7 @@ class SQLiteDatabaseFile:
                 cursor.execute(query)
 
             yield from cursor
-        except (sqlite3.Error, ValueError) as exception:
+        except (sqlite3.Error, OverflowError, ValueError) as exception:
             raise OSError(f"Unable to query SQLite database with error: {exception!s}")
         finally:
             cursor.close()
@@ -316,5 +303,18 @@ class SQLiteDatabaseFile:
                 self._cursor.execute(query)
 
             return self._cursor.fetchall()
-        except (sqlite3.Error, ValueError) as exception:
+        except (sqlite3.Error, OverflowError, ValueError) as exception:
             raise OSError(f"Unable to query SQLite database with error: {exception!s}")
+
+    @classmethod
+    def QuoteIdentifier(cls, identifier):
+        """Quotes a SQLite identifier safely using double quotes.
+
+        Args:
+          identifier (str): SQLite table or column identifier.
+
+        Returns:
+          str: double-quoted SQLite identifier.
+        """
+        escaped_identifier = identifier.replace('"', '""')
+        return f'"{escaped_identifier:s}"'
