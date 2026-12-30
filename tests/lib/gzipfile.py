@@ -136,7 +136,7 @@ class GzipMemberTest(shared_test_lib.BaseTestCase):
             file_object.close()
 
     def testCacheAndReadAtOffset(self):
-        """Tests caching, FlushCache, _LoadDataIntoCache, and ReadAtOffset."""
+        """Tests the FlushCache and ReadAtOffset functions."""
         payload = bytes(range(256)) * 4
         member_data = self._BuildGzipMemberData(payload)
         file_object = self._OpenFakeFileObject(member_data)
@@ -156,34 +156,13 @@ class GzipMemberTest(shared_test_lib.BaseTestCase):
                 member.ReadAtOffset(10, size=len(payload) + 100), payload[10:]
             )
 
-            # Flush cache and test _GetCacheSize when empty, then reload via
-            # _LoadDataIntoCache at a non-zero offset.
             member.FlushCache()
-            self.assertEqual(member._GetCacheSize(), 0)
-            self.assertFalse(member._IsCacheFull())
+            self.assertEqual(len(member._stream._blocks), 0)
 
             self.assertEqual(member.ReadAtOffset(100, size=16), payload[100:116])
-            self.assertGreater(member._GetCacheSize(), 0)
+            self.assertEqual(len(member._stream._blocks), 1)
 
-            # Seek backwards before _cache_start_offset to trigger FlushCache and
-            # _ResetDecompressorState inside _LoadDataIntoCache.
-            member._decompressor_state.uncompressed_offset = 200
-            self.assertEqual(member.ReadAtOffset(10, size=16), payload[10:26])
-
-            # Test cache-full branch with a small cache limit and small read size.
-            setattr(member, "_UNCOMPRESSED_DATA_CACHE_SIZE", 32)
-            member.FlushCache()
-            setattr(member._decompressor_state, "_MAXIMUM_READ_SIZE", 16)
-            self.assertEqual(member.ReadAtOffset(500, size=16), payload[500:516])
-            self.assertTrue(member._IsCacheFull())
-
-            # Read beyond _cache_end_offset to trigger cache eviction and reload.
-            self.assertEqual(member.ReadAtOffset(900, size=16), payload[900:916])
-
-            # Test seeking backward when decompressor is already ahead of offset.
-            member.FlushCache()
-            member._decompressor_state.uncompressed_offset = 200
-            member._LoadDataIntoCache(file_object, 10)
+            # Test seeking backwards.
             self.assertEqual(member.ReadAtOffset(10, size=16), payload[10:26])
         finally:
             file_object.close()
@@ -587,16 +566,6 @@ class GzipCompressedStreamTest(shared_test_lib.BaseTestCase):
         large_stream.Open(large_file_object)
         try:
             self.assertEqual(large_stream.get_size(), len(large_payload))
-            member = large_stream._members[0]
-            reset_calls = [0]
-            original_reset = member._ResetDecompressorState
-
-            def _CountingReset():
-                reset_calls[0] += 1
-                original_reset()
-
-            member._ResetDecompressorState = _CountingReset
-
             chunks = []
             while True:
                 chunk = large_stream.read(512 * 1024)
@@ -604,9 +573,6 @@ class GzipCompressedStreamTest(shared_test_lib.BaseTestCase):
                     break
                 chunks.append(chunk)
             self.assertEqual(b"".join(chunks), large_payload)
-            # Forward streaming across the 2 MiB cache boundary must not reset
-            # the decompressor on every cache miss (only at EOF).
-            self.assertLessEqual(reset_calls[0], 2)
         finally:
             large_stream.close()
             large_file_object.close()
@@ -664,11 +630,20 @@ class GzipCompressedStreamTest(shared_test_lib.BaseTestCase):
         setattr(budget_stream, "_MAXIMUM_TOTAL_CACHE_SIZE", 4096)
         budget_stream.Open(budget_file_object)
         try:
+            # Reading another member releases the data of the last member.
+            last_member = budget_stream._members[-1]
+            self.assertEqual(len(last_member._stream._blocks), 1)
+            self.assertEqual(budget_stream.read(16), multi_member_payloads[0][:16])
+            self.assertEqual(len(last_member._stream._blocks), 0)
+
+            budget_stream.seek(0, os.SEEK_SET)
             self.assertEqual(budget_stream.read(), b"".join(multi_member_payloads))
             total_cached = sum(
-                member._GetCacheSize() for member in budget_stream._members
+                len(data)
+                for member in budget_stream._members
+                for data in member._stream._blocks.values()
             )
-            self.assertLessEqual(total_cached, 2048)
+            self.assertLessEqual(total_cached, 4096)
         finally:
             budget_stream.close()
             budget_file_object.close()

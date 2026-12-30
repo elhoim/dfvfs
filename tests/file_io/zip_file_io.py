@@ -107,11 +107,11 @@ class ZipFileTest(test_lib.SyslogTestCase):
         file_object = zip_file_io.ZipFile(self._resolver_context, self._zip_path_spec)
         file_object.Open()
         try:
-            file_object._zip_ext_file.read = _RaiseLZMAError
+            file_object._stream.read = _RaiseLZMAError
             with self.assertRaises(OSError):
                 file_object.read(4)
 
-            file_object._zip_ext_file.seek = _RaiseLZMAError
+            file_object._stream.seek = _RaiseLZMAError
             with self.assertRaises(OSError):
                 file_object.seek(0)
         finally:
@@ -204,8 +204,9 @@ class ZipFileUnsupportedEntryTest(test_lib.SyslogTestCase):
                 with self.assertRaises(OSError):
                     file_object.read()
                 if relative_offset == 0:
+                    file_object.seek(500, os.SEEK_SET)
                     with self.assertRaises(OSError):
-                        file_object.seek(500, os.SEEK_SET)
+                        file_object.read(16)
             finally:
                 file_object.close()
                 self._resolver_context.Empty()
@@ -260,7 +261,7 @@ class ZipFileUnsupportedEntryTest(test_lib.SyslogTestCase):
 
             # Seeking to or past _uncompressed_stream_size must not drive
             # _zip_ext_file.seek() past the declared header size.
-            ext_file = getattr(file_object, "_zip_ext_file")
+            ext_file = getattr(file_object, "_stream")
             seek_calls = []
             original_seek = ext_file.seek
 
