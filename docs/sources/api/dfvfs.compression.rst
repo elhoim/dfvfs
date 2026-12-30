@@ -12,6 +12,14 @@ dfvfs.compression.bzip2\_decompressor module
    :show-inheritance:
    :undoc-members:
 
+dfvfs.compression.compress\_decompressor module
+-----------------------------------------------
+
+.. automodule:: dfvfs.compression.compress_decompressor
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 dfvfs.compression.decompressor module
 -------------------------------------
 

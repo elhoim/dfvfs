@@ -302,6 +302,10 @@ class SupportedFormatsGenerator:
                     ],
                 ),
                 DataFormatDescriptor(
+                    "compress (.Z)",
+                    type_indicators=[definitions.TYPE_INDICATOR_COMPRESSED_STREAM],
+                ),
+                DataFormatDescriptor(
                     "gzip", type_indicators=[definitions.TYPE_INDICATOR_GZIP]
                 ),
                 DataFormatDescriptor(
