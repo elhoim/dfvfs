@@ -179,26 +179,39 @@ Create a new file IO object:
 dfvfs/file_io/my_file_io.py
 ```
 
-Implement a path specification class based on the FileIO interface class:
+Implement a file IO class based on one of the following classes:
+
+* ``` file_io.FileIO ```, the interface of all file-like objects in dfVFS. Use this class if there is no existing file-like object to wrap and your class must implement how the data is read, for example ``` DataRange ```;
+* ``` file_object_io.FileObjectIO ```, an implementation of FileIO that wraps an existing file-like object. Use this class if a back-end library already provides a file-like object, for example ``` QCOWFile ```;
+* ``` file_object_io.FileEntryFileObjectIO ```, a variant of FileObjectIO that wraps the file entry of a back-end file system library, for example ``` EXTFile ```.
+
+A file IO class based on the FileIO interface class:
 
 ```
 class MyFile(file_io.FileIO):
   """Class that implements my file-like object."""
-
-  TYPE_INDICATOR = definitions.TYPE_INDICATOR_MY
   ...
 ```
 
-A file IO class largely consists of:
+largely consists of:
 
-* (``` open ```);
-* (``` close ```);
+* A protected method to open the file-like object (``` _Open ```);
+* A protected method to close the file-like object (``` _Close ```);
 * (``` read ```);
 * (``` seek ```);
 * (``` get_offset ```);
 * (``` get_size ```);
 
-**TODO describe a bit more what should be in the class.**
+A file IO class based on FileObjectIO needs to implement at least
+``` _OpenFileObject ```, which returns the file-like object to wrap:
+
+```
+class MyFile(file_object_io.FileObjectIO):
+  """Class that implements my file-like object."""
+
+  def _OpenFileObject(self, path_spec):
+    ...
+```
 
 dfVFS does not implement ``` write ``` or any of the ``` readline ``` functions
 in its file-like object. Also ``` tell ``` is implemented in the FileIO
