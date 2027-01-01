@@ -299,6 +299,45 @@ class TSKPartitionHelperTest(shared_test_lib.BaseTestCase):
         finally:
             resolver_context.Empty()
 
+    def testGetTSKVsPartByPathSpecWithoutParts(self):
+        """Tests GetTSKVsPartByPathSpec on a volume system without parts."""
+        path_spec = tsk_partition_path_spec.TSKPartitionPathSpec(
+            part_index=0, parent=fake_path_spec.FakePathSpec(location="/image")
+        )
+        path_spec.sector_size = 512
+
+        result = tsk_partition.GetTSKVsPartByPathSpec([], path_spec)
+
+        self.assertEqual(result, (None, None))
+
+    def testGetTSKVsPartByPathSpecByUnallocatedStartOffset(self):
+        """Tests GetTSKVsPartByPathSpec on the start offset of unallocated space."""
+
+        def _NewPart(start_sector, flags):
+            """Creates a fake volume system part."""
+            return types.SimpleNamespace(flags=flags, len=1, start=start_sector)
+
+        meta = _NewPart(0, pytsk3.TSK_VS_PART_FLAG_META)
+        unallocated = _NewPart(0, pytsk3.TSK_VS_PART_FLAG_UNALLOC)
+        allocated = _NewPart(2, pytsk3.TSK_VS_PART_FLAG_ALLOC)
+        path_spec = tsk_partition_path_spec.TSKPartitionPathSpec(
+            start_offset=0, parent=fake_path_spec.FakePathSpec(location="/image")
+        )
+        path_spec.sector_size = 512
+
+        # The first matching part is returned if no allocated part matches.
+        result = tsk_partition.GetTSKVsPartByPathSpec(
+            [meta, unallocated, allocated], path_spec
+        )
+        self.assertIs(result[0], meta)
+        self.assertIsNone(result[1])
+
+        # An allocated part takes precedence.
+        partition = _NewPart(0, pytsk3.TSK_VS_PART_FLAG_ALLOC)
+        result = tsk_partition.GetTSKVsPartByPathSpec([meta, partition], path_spec)
+        self.assertIs(result[0], partition)
+        self.assertEqual(result[1], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -588,6 +588,47 @@ class FindSpecTest(shared_test_lib.BaseTestCase):
         result = find_spec.IsLastLocationSegment(9)
         self.assertFalse(result)
 
+    def testCompareWithLocationSegmentOutOfBounds(self):
+        """Tests _CompareWithLocationSegment with an index out of bounds."""
+        find_spec = file_system_searcher.FindSpec(location="/a")
+
+        for segment_index in (-1, 2):
+            self.assertFalse(find_spec._CompareWithLocationSegment("a", segment_index))
+
+    def testComparePathSpecLocationWithOtherKeramicsRoot(self):
+        """Tests ComparePathSpecLocation with a mount point of another image."""
+        find_spec = file_system_searcher.FindSpec(location="/a")
+        file_system = types.SimpleNamespace(SplitPath=lambda location: ["a"])
+        path_spec = types.SimpleNamespace(
+            location="/image.raw",
+            type_indicator=definitions.TYPE_INDICATOR_KERAMICS,
+        )
+        mount_point = types.SimpleNamespace(
+            IsSystemLevel=lambda: False,
+            location="/other.raw",
+            type_indicator=definitions.TYPE_INDICATOR_KERAMICS,
+        )
+
+        with self.assertRaisesRegex(ValueError, "does not match mount point"):
+            find_spec.ComparePathSpecLocation(
+                path_spec, file_system, mount_point=mount_point
+            )
+
+    def testImportWithoutRegexConstantsModule(self):
+        """Tests the fallback for Python versions without re._constants."""
+        sre_constants = types.SimpleNamespace(error=re.error)
+        module = shared_test_lib.ImportModuleCopy(
+            file_system_searcher,
+            {"re._constants": None, "sre_constants": sre_constants},
+        )
+
+        self.assertIs(module.sre_constants, sre_constants)
+
+        # An invalid regular expression does not match anything.
+        find_spec = module.FindSpec(location_regex=["(", "a"])
+        self.assertFalse(find_spec._CompareWithLocationSegment("(", 1))
+        self.assertTrue(find_spec._CompareWithLocationSegment("a", 2))
+
 
 class FileSystemSearcherTest(shared_test_lib.BaseTestCase):
     """Tests for the file system searcher."""
@@ -1349,6 +1390,40 @@ class FileSystemSearcherTest(shared_test_lib.BaseTestCase):
             file_system_searcher.NormalizePathSegments(["C:", "sub", "..", "file.txt"]),
             ["C:", "file.txt"],
         )
+
+    def testNormalizePathSegments(self):
+        """Tests the NormalizePathSegments function."""
+        path_segments = file_system_searcher.NormalizePathSegments(
+            ["C:", ".", "a", "..", "b"]
+        )
+        self.assertEqual(path_segments, ["C:", "b"])
+
+    def testGetDirectoryKeyWithoutOwnComparableKey(self):
+        """Tests _GetDirectoryKey of a path specification with only a location."""
+        file_entry = types.SimpleNamespace(
+            path_spec=types.SimpleNamespace(location="/a", type_indicator="TEST")
+        )
+
+        directory_key = file_system_searcher.FileSystemSearcher._GetDirectoryKey(
+            file_entry
+        )
+        self.assertEqual(directory_key, ("TEST", "/a"))
+
+    def testGetRelativePathWithoutParentAttribute(self):
+        """Tests GetRelativePath of a path specification without a parent."""
+        file_system = types.SimpleNamespace(
+            SplitPath=lambda location: ["a"],
+            type_indicator=definitions.TYPE_INDICATOR_TSK,
+        )
+        searcher = file_system_searcher.FileSystemSearcher(
+            file_system, fake_path_spec.FakePathSpec(location="/")
+        )
+        path_spec = types.SimpleNamespace(
+            location="/a", type_indicator=definitions.TYPE_INDICATOR_TSK
+        )
+
+        with self.assertRaisesRegex(errors.PathSpecError, "missing parent"):
+            searcher.GetRelativePath(path_spec)
 
 
 if __name__ == "__main__":

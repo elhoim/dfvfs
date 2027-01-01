@@ -64,6 +64,22 @@ class FormatSpecificationStoreTest(shared_test_lib.BaseTestCase):
         self.assertIs(store_b.GetSpecificationBySignature("SHARED:1"), spec_b)
         self.assertIsNone(shared_spec.signatures[0].identifier)
 
+    def testRegisterSignatureWithDefinedIdentifier(self):
+        """Tests RegisterSignature with an identifier that is already defined."""
+        store = specification.FormatSpecificationStore()
+        format_specification = specification.FormatSpecification("DUP")
+        format_specification.AddNewSignature(b"dup", offset=0)
+        other_specification = specification.FormatSpecification("OTHER")
+        store._signature_map["DUP:1"] = other_specification
+
+        with self.assertRaisesRegex(KeyError, "DUP:1 is already defined"):
+            store.RegisterSignature(
+                format_specification, format_specification.signatures[0]
+            )
+
+        self.assertIs(store.GetSpecificationBySignature("DUP:1"), other_specification)
+        self.assertIsNone(format_specification.signatures[0].identifier)
+
 
 if __name__ == "__main__":
     unittest.main()

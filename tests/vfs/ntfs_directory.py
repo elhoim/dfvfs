@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the directory implementation using pyfsntfs."""
 
+import types
 import unittest
 
 from dfvfs.lib import definitions
@@ -66,6 +67,33 @@ class NTFSDirectoryTest(shared_test_lib.BaseTestCase):
 
         entries = list(directory.entries)
         self.assertEqual(len(entries), 14)
+
+    def testEntriesGeneratorWithoutLocation(self):
+        """Tests _EntriesGenerator on a directory without a location."""
+        sub_file_entries = [
+            types.SimpleNamespace(
+                file_reference=(1 << 48) | 64, name=name, name_attribute_index=None
+            )
+            for name in ("", None, ".", "..", "file")
+        ]
+        fsntfs_file_entry = types.SimpleNamespace(sub_file_entries=sub_file_entries)
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_NTFS,
+            mft_entry=42,
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_FAKE, location="/"
+            ),
+        )
+        file_system = ntfs_file_system.NTFSFileSystem(context.Context(), path_spec)
+        directory = ntfs_directory.NTFSDirectory(
+            file_system, path_spec, fsntfs_file_entry
+        )
+
+        entries = list(directory.entries)
+
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0].mft_entry, 64)
+        self.assertIsNone(getattr(entries[0], "location", None))
 
 
 if __name__ == "__main__":

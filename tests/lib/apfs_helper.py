@@ -3,6 +3,7 @@
 
 import unittest
 
+from dfvfs.credentials import keychain
 from dfvfs.lib import apfs_helper
 from dfvfs.lib import definitions
 from dfvfs.path import factory as path_spec_factory
@@ -102,6 +103,58 @@ class APFSContainerHelperTest(shared_test_lib.BaseTestCase):
             fsapfs_volume, test_apfs_container_path_spec, resolver.Resolver.key_chain
         )
         self.assertTrue(is_unlocked)
+
+    def testAPFSUnlockVolumeWithInvalidCredentials(self):
+        """Tests APFSUnlockVolume with credentials that the volume rejects."""
+
+        class _RejectingVolume:
+            """Locked APFS volume that rejects every credential."""
+
+            # pylint: disable=invalid-name
+
+            def __init__(self):
+                """Initializes a locked volume."""
+                super().__init__()
+                self.credentials = []
+
+            def is_locked(self):
+                """Determines if the volume is locked."""
+                return True
+
+            def set_password(self, password):
+                """Rejects the password."""
+                self.credentials.append(password)
+                raise ValueError("invalid password")
+
+            def set_recovery_password(self, recovery_password):
+                """Rejects the recovery password."""
+                self.credentials.append(recovery_password)
+                raise ValueError("invalid recovery password")
+
+            def unlock(self):
+                """Unlocks the volume, which must not be tried."""
+                raise AssertionError("unlock must not be called")
+
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_APFS_CONTAINER,
+            location="/apfs1",
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_FAKE, location="/"
+            ),
+        )
+        for name in ("password", "recovery_password"):
+            # A value with a NUL character is not passed to the volume.
+            for value, expected_credentials in (
+                ("wrong", ["wrong"]),
+                ("bad\x00value", []),
+            ):
+                key_chain = keychain.KeyChain()
+                key_chain.SetCredential(path_spec, name, value)
+
+                volume = _RejectingVolume()
+                is_unlocked = apfs_helper.APFSUnlockVolume(volume, path_spec, key_chain)
+                self.assertFalse(is_unlocked, name)
+                self.assertEqual(volume.credentials, expected_credentials)
 
 
 if __name__ == "__main__":

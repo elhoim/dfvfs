@@ -272,6 +272,107 @@ class NTFSFileSystemTest(shared_test_lib.BaseTestCase):
         with self.assertRaises(errors.BackEndError):
             file_system.GetFileEntryByPathSpec(location_path_spec)
 
+    def _NewPathSpec(self, **kwargs):
+        """Creates a NTFS path specification.
+
+        Args:
+          kwargs (dict): values of the path specification.
+
+        Returns:
+          NTFSPathSpec: path specification.
+        """
+        return path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_NTFS, parent=self._raw_path_spec, **kwargs
+        )
+
+    def testLookupsByInvalidMFTEntry(self):
+        """Tests lookups of a MFT attribute with an invalid MFT entry."""
+        test_volume = shared_test_lib.TestVolume()
+        file_system = ntfs_file_system.NTFSFileSystem(
+            self._resolver_context, self._ntfs_path_spec
+        )
+        file_system._fsntfs_volume = test_volume
+
+        path_spec = self._NewPathSpec(mft_attribute=1, mft_entry=-1)
+        self.assertFalse(file_system.FileEntryExistsByPathSpec(path_spec))
+        self.assertIsNone(file_system.GetFileEntryByPathSpec(path_spec))
+        self.assertIsNone(file_system.GetNTFSFileEntryByPathSpec(path_spec))
+        self.assertEqual(test_volume.calls, [])
+
+    def testLookupsByMFTEntry(self):
+        """Tests lookups by MFT entry without a location."""
+        test_file_entry = types.SimpleNamespace(number_of_attributes=2)
+        test_volume = shared_test_lib.TestVolume(file_entry=test_file_entry)
+        file_system = ntfs_file_system.NTFSFileSystem(
+            self._resolver_context, self._ntfs_path_spec
+        )
+        file_system._fsntfs_volume = test_volume
+
+        path_spec = self._NewPathSpec(mft_entry=42)
+        self.assertTrue(file_system.FileEntryExistsByPathSpec(path_spec))
+        self.assertIs(
+            file_system.GetNTFSFileEntryByPathSpec(path_spec), test_file_entry
+        )
+        self.assertEqual(test_volume.calls, [("entry", 42), ("entry", 42)])
+
+    def testGetFileEntryByPathSpecWithoutLocationAndMFTEntry(self):
+        """Tests GetFileEntryByPathSpec without a location and MFT entry."""
+        test_volume = shared_test_lib.TestVolume()
+        file_system = ntfs_file_system.NTFSFileSystem(
+            self._resolver_context, self._ntfs_path_spec
+        )
+        file_system._fsntfs_volume = test_volume
+
+        path_spec = self._NewPathSpec(location="\\")
+        path_spec.location = None
+        self.assertIsNone(file_system.GetFileEntryByPathSpec(path_spec))
+        self.assertEqual(test_volume.calls, [])
+
+    def testGetFileEntryByPathSpecWithRootDirectoryFailures(self):
+        """Tests GetFileEntryByPathSpec when the root directory cannot be read."""
+        file_system = ntfs_file_system.NTFSFileSystem(
+            self._resolver_context, self._ntfs_path_spec
+        )
+
+        file_system._fsntfs_volume = shared_test_lib.TestVolume(
+            error=OSError("damaged")
+        )
+        with self.assertRaisesRegex(errors.BackEndError, "damaged"):
+            file_system.GetFileEntryByPathSpec(self._ntfs_path_spec)
+
+        file_system._fsntfs_volume = shared_test_lib.TestVolume()
+        self.assertIsNone(file_system.GetFileEntryByPathSpec(self._ntfs_path_spec))
+
+        test_file_entry = types.SimpleNamespace(
+            file_attribute_flags=0,
+            has_directory_entries_index=lambda: False,
+            number_of_attributes=2,
+            symbolic_link_target=None,
+        )
+        file_system._fsntfs_volume = shared_test_lib.TestVolume(
+            file_entry=test_file_entry
+        )
+        path_spec = self._NewPathSpec(location="\\", mft_attribute=2)
+        self.assertIsNone(file_system.GetFileEntryByPathSpec(path_spec))
+
+        path_spec = self._NewPathSpec(location="\\", mft_attribute=1)
+        file_entry = file_system.GetFileEntryByPathSpec(path_spec)
+        self.assertIs(file_entry.GetNTFSFileEntry(), test_file_entry)
+
+    def testGetMetadataExtentsWithoutMetadataFiles(self):
+        """Tests GetMetadataExtents on a volume without metadata files."""
+        test_volume = shared_test_lib.TestVolume()
+        file_system = ntfs_file_system.NTFSFileSystem(
+            self._resolver_context, self._ntfs_path_spec
+        )
+        file_system._fsntfs_volume = test_volume
+
+        self.assertEqual(file_system.GetMetadataExtents(), [])
+        self.assertEqual(
+            [argument for _, argument in test_volume.calls],
+            list(file_system._METADATA_FILE_LOCATIONS),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

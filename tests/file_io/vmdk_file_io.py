@@ -12,6 +12,7 @@ from dfvfs.lib import definitions
 from dfvfs.lib import errors
 from dfvfs.lib import vmdk_helper
 from dfvfs.path import factory as path_spec_factory
+from dfvfs.resolver import context
 from dfvfs.resolver import resolver
 
 from tests.file_io import test_lib
@@ -57,6 +58,37 @@ class VMDKFileTest(test_lib.Ext2ImageFileTestCase):
     def testRead(self):
         """Test the read functionality."""
         self._TestRead(self._vmdk_path_spec)
+
+    def testOpenOnMount(self):
+        """Tests opening a VMDK image of which the parent is a mount point."""
+        resolver_context = context.Context()
+        resolver_context.RegisterMountPoint("image", self._os_path_spec)
+        resolver_context.RegisterMountPoint(
+            "nowhere",
+            path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_RAW, parent=self._os_path_spec
+            ),
+        )
+        path_specs = []
+        for identifier in ("image", "nowhere"):
+            mount_path_spec = path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_MOUNT, identifier=identifier
+            )
+            path_specs.append(
+                path_spec_factory.Factory.NewPathSpec(
+                    definitions.TYPE_INDICATOR_VMDK, parent=mount_path_spec
+                )
+            )
+
+        file_object = vmdk_file_io.VMDKFile(resolver_context, path_specs[0])
+        file_object.Open()
+        self.assertEqual(file_object.get_size(), 4194304)
+
+        file_object = vmdk_file_io.VMDKFile(resolver_context, path_specs[1])
+        with self.assertRaisesRegex(errors.PathSpecError, "without location"):
+            file_object.Open()
+
+        resolver_context.Empty()
 
 
 class VMDKDifferentialFileTest(test_lib.Ext2ImageFileTestCase):

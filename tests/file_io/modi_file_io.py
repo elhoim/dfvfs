@@ -4,6 +4,7 @@
 import unittest
 
 from dfvfs.file_io import hfs_file_io
+from dfvfs.file_io import modi_file_io
 from dfvfs.lib import definitions
 from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
@@ -160,6 +161,17 @@ class ZlibCompressedUDIFMODIFileTest(test_lib.HFSImageFileTestCase):
         file_object = hfs_file_io.HFSFile(self._resolver_context, path_spec)
 
         self._TestRead(file_object)
+
+    def testOpenWithoutParent(self):
+        """Tests the Open function on a path specification without parent."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_MODI, parent=self._modi_path_spec.parent
+        )
+        path_spec.parent = None
+        file_object = modi_file_io.MODIFile(self._resolver_context, path_spec)
+
+        with self.assertRaisesRegex(errors.PathSpecError, "without parent"):
+            file_object.Open()
 
 
 if __name__ == "__main__":

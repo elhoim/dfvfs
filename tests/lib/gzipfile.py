@@ -6,6 +6,7 @@
 # when using pip.
 
 import gzip
+import io
 import os
 import random
 import struct
@@ -187,6 +188,94 @@ class GzipMemberTest(shared_test_lib.BaseTestCase):
             self.assertEqual(member.ReadAtOffset(10, size=16), payload[10:26])
         finally:
             file_object.close()
+
+    def testDecompressorStateAtBoundaries(self):
+        """Tests the decompressor state before, at the end of and past the data."""
+        member_data = self._BuildGzipMemberData(b"hello")
+        compressed_data = member_data[10:-8]
+
+        decompressor_state = gzipfile._GzipDecompressorState(0)
+        self.assertEqual(decompressor_state.GetUnusedData(), b"")
+        self.assertFalse(decompressor_state.eof)
+
+        # There is nothing left to read at the end of the file.
+        file_object = self._OpenFakeFileObject(b"")
+        self.assertEqual(decompressor_state.Read(file_object), b"")
+        self.assertFalse(decompressor_state.eof)
+
+        file_object = self._OpenFakeFileObject(compressed_data)
+        self.assertEqual(decompressor_state.Read(file_object), b"hello")
+        self.assertTrue(decompressor_state.eof)
+        self.assertEqual(decompressor_state.Read(file_object), b"")
+        self.assertEqual(decompressor_state.uncompressed_offset, 5)
+
+    def testReadLongHeaderStrings(self):
+        """Tests header strings that are longer than a single read."""
+        original_filename = b"a" * 5000
+        file_object = self._OpenFakeFileObject(
+            self._BuildGzipMemberData(b"data", original_filename=original_filename)
+        )
+        member = gzipfile.GzipMember(file_object, 0, 0)
+        self.assertEqual(member.original_filename, "a" * 5000)
+        self.assertEqual(member.ReadAtOffset(0), b"data")
+
+        file_object = self._OpenFakeFileObject(
+            self._BuildGzipMemberData(b"data", comment=b"a" * 70000)
+        )
+        with self.assertRaisesRegex(errors.FileFormatError, "maximum length"):
+            gzipfile.GzipMember(file_object, 0, 0)
+
+        # Cut off the data inside the original filename.
+        member_data = self._BuildGzipMemberData(b"data", original_filename=b"name")
+        file_object = self._OpenFakeFileObject(member_data[:12])
+        with self.assertRaisesRegex(errors.FileFormatError, "Unterminated string"):
+            gzipfile.GzipMember(file_object, 0, 0)
+
+    def testReadWithOverstatedSize(self):
+        """Tests a file object that has less data than its size indicates."""
+
+        class _OverstatedFile(io.BytesIO):
+            """File-like object that reports more data than it has."""
+
+            # pylint: disable=invalid-name
+
+            def get_offset(self):
+                """Retrieves the current offset."""
+                return self.tell()
+
+            def get_size(self):
+                """Retrieves the size, which is 4 bytes more than available."""
+                return len(self.getvalue()) + 4
+
+        member_data = self._BuildGzipMemberData(b"hello world")
+
+        # Cut off the data inside the compressed stream.
+        file_object = _OverstatedFile(member_data[:14])
+
+        member = gzipfile.GzipMember(file_object, 0, 0)
+
+        self.assertLess(member.uncompressed_data_size, 11)
+        self.assertEqual(member.member_end_offset, 18)
+
+    def testReadAtOffsetInSmallBlocks(self):
+        """Tests reading a member that is decompressed in multiple blocks."""
+        member_data = self._BuildGzipMemberData(b"hello world")
+        file_object = self._OpenFakeFileObject(member_data)
+        member = gzipfile.GzipMember(file_object, 0, 0, cache_budget=0)
+
+        state_class = gzipfile._GzipDecompressorState
+        maximum_read_size = state_class._MAXIMUM_READ_SIZE
+        state_class._MAXIMUM_READ_SIZE = 1
+        try:
+            self.assertEqual(member.ReadAtOffset(0), b"hello world")
+            self.assertEqual(member._cache_end_offset, 11)
+            self.assertEqual(member.ReadAtOffset(6, 5), b"world")
+
+            # There is no data past the end of the member.
+            member.FlushCache()
+            self.assertEqual(member.ReadAtOffset(100), b"")
+        finally:
+            state_class._MAXIMUM_READ_SIZE = maximum_read_size
 
 
 class GzipCompressedStreamTest(shared_test_lib.BaseTestCase):
@@ -729,6 +818,25 @@ class GzipCompressedStreamTest(shared_test_lib.BaseTestCase):
         finally:
             padded_stream.close()
             padded_file_object.close()
+
+    def testReadDataRemovedAfterOpen(self):
+        """Tests reading if the data is cut off after the stream was opened."""
+        payload = b"0123456789" * 10
+        compressed_data = gzip.compress(payload)
+        file_object = io.BytesIO(compressed_data)
+        file_object.get_offset = file_object.tell
+        file_object.get_size = lambda: len(compressed_data)
+
+        gzip_stream = gzipfile.GzipCompressedStream()
+        # Prevent the data from being cached when the stream is opened.
+        gzip_stream._MAXIMUM_TOTAL_CACHE_SIZE = 0
+        gzip_stream.Open(file_object)
+
+        file_object.truncate(10)
+
+        self.assertEqual(gzip_stream.read(), b"")
+        self.assertEqual(gzip_stream.get_offset(), 0)
+        self.assertEqual(gzip_stream.get_size(), len(payload))
 
 
 if __name__ == "__main__":

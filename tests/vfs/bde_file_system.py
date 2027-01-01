@@ -4,6 +4,7 @@
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 from dfvfs.resolver import resolver
@@ -113,6 +114,22 @@ class BDEFileSystemTest(shared_test_lib.BaseTestCase):
         self.assertEqual(full_root_entry.path_spec.password, "bde-TEST")
         self.assertEqual(full_root_entry.path_spec.recovery_password, "test-recovery")
         self.assertEqual(full_root_entry.path_spec.startup_key, "test-startup-key")
+
+    def testOpenWithoutParent(self):
+        """Tests the Open function on a path specification without parent."""
+        fake_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_FAKE, location="/"
+        )
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_BDE, parent=fake_path_spec
+        )
+        path_spec.parent = None
+
+        file_system = bde_file_system.BDEFileSystem(context.Context(), path_spec)
+        with self.assertRaisesRegex(errors.PathSpecError, "without parent"):
+            file_system.Open()
+
+        self.assertFalse(file_system._is_open)
 
 
 if __name__ == "__main__":

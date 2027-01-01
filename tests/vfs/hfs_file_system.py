@@ -198,6 +198,57 @@ class HFSFileSystemTest(shared_test_lib.BaseTestCase):
         with self.assertRaises(errors.BackEndError):
             file_system.GetFileEntryByPathSpec(location_path_spec)
 
+    def testLocationWithNulCharacter(self):
+        """Tests lookups of a location that contains a NUL character."""
+        test_volume = shared_test_lib.TestVolume()
+        file_system = hfs_file_system.HFSFileSystem(
+            self._resolver_context, self._hfs_path_spec
+        )
+        file_system._fshfs_volume = test_volume
+
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_HFS,
+            location="/passwords\x00.txt",
+            parent=self._hfs_path_spec.parent,
+        )
+        self.assertFalse(file_system.FileEntryExistsByPathSpec(path_spec))
+        self.assertIsNone(file_system.GetHFSFileEntryByPathSpec(path_spec))
+        self.assertIsNone(file_system.GetFileEntryByPathSpec(path_spec))
+        self.assertEqual(test_volume.calls, [])
+
+    def testGetFileEntryByPathSpecWithoutLocationAndIdentifier(self):
+        """Tests GetFileEntryByPathSpec without a location and identifier."""
+        test_volume = shared_test_lib.TestVolume()
+        file_system = hfs_file_system.HFSFileSystem(
+            self._resolver_context, self._hfs_path_spec
+        )
+        file_system._fshfs_volume = test_volume
+
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_HFS,
+            location="/",
+            parent=self._hfs_path_spec.parent,
+        )
+        path_spec.location = None
+        self.assertIsNone(file_system.GetFileEntryByPathSpec(path_spec))
+        self.assertEqual(test_volume.calls, [])
+
+    def testGetFileEntryByPathSpecWithRootDirectoryFailures(self):
+        """Tests GetFileEntryByPathSpec when the root directory cannot be read."""
+        file_system = hfs_file_system.HFSFileSystem(
+            self._resolver_context, self._hfs_path_spec
+        )
+
+        file_system._fshfs_volume = shared_test_lib.TestVolume(error=OSError("damaged"))
+        with self.assertRaisesRegex(errors.BackEndError, "damaged"):
+            file_system.GetFileEntryByPathSpec(self._hfs_path_spec)
+
+        # A volume without a root directory has no root file entry.
+        test_volume = shared_test_lib.TestVolume()
+        file_system._fshfs_volume = test_volume
+        self.assertIsNone(file_system.GetFileEntryByPathSpec(self._hfs_path_spec))
+        self.assertEqual(test_volume.calls, [("root", None)])
+
 
 if __name__ == "__main__":
     unittest.main()

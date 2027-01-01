@@ -35,6 +35,16 @@ class ResolverHelperManagerTest(shared_test_lib.BaseTestCase):
             number_of_resolver_helpers,
         )
 
+    def testDeregisterUnregisteredHelper(self):
+        """Tests deregistering and retrieving a helper that is not registered."""
+        with self.assertRaisesRegex(KeyError, "not set"):
+            manager.ResolverHelperManager.DeregisterHelper(
+                test_lib.TestResolverHelper()
+            )
+
+        with self.assertRaisesRegex(KeyError, "not set"):
+            manager.ResolverHelperManager.GetHelper("TEST")
+
 
 if __name__ == "__main__":
     unittest.main()

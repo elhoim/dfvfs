@@ -1,17 +1,279 @@
 #!/usr/bin/env python3
 """Tests for the file system implementation using sqlite blob."""
 
+import io
 import os
 import sqlite3
 import tempfile
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
+from dfvfs.lib import sqlite_database
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 from dfvfs.vfs import sqlite_blob_file_system
 
 from tests import test_lib as shared_test_lib
+
+
+class _TestDatabase(sqlite_database.SQLiteDatabaseFile):
+    """SQLite database of which selected queries fail or return other rows.
+
+    Attributes:
+      query_results (dict[str, object]): rows to return or error to raise per
+          start of a query.
+    """
+
+    def __init__(self):
+        """Initializes a test database."""
+        super().__init__()
+        self.query_results = {}
+
+    def _GetQueryResult(self, query):
+        """Retrieves the result that replaces the one of the database.
+
+        Args:
+          query (str): SQL query.
+
+        Returns:
+          list[tuple[object, ...]]: rows or None if the result is not replaced.
+
+        Raises:
+          Exception: the error, if set for the query.
+        """
+        for query_start, result in self.query_results.items():
+            if query.startswith(query_start):
+                if isinstance(result, Exception):
+                    raise result
+                return result
+
+        return None
+
+    def IterQuery(self, query, parameters=None):
+        """Queries the database file and yields rows incrementally.
+
+        Args:
+          query (str): SQL query.
+          parameters (Optional[tuple[object, ...]]): query parameters.
+
+        Returns:
+          iterator[tuple[object, ...]]: rows.
+        """
+        rows = self._GetQueryResult(query)
+        if rows is not None:
+            return iter(rows)
+
+        return super().IterQuery(query, parameters=parameters)
+
+    def Query(self, query, parameters=None):
+        """Queries the database file.
+
+        Args:
+          query (str): SQL query.
+          parameters (Optional[tuple[object, ...]]): query parameters.
+
+        Returns:
+          list[tuple[object, ...]]: rows.
+        """
+        rows = self._GetQueryResult(query)
+        if rows is not None:
+            return rows
+
+        return super().Query(query, parameters=parameters)
+
+
+class SQLiteBlobFileSystemWithTestDatabaseTest(shared_test_lib.BaseTestCase):
+    """Tests the SQLite blob file system on small databases."""
+
+    # pylint: disable=protected-access
+
+    def _CreateFileSystem(self, encoding="UTF-8"):
+        """Creates a file system of a test database.
+
+        Args:
+          encoding (Optional[str]): text encoding of the database.
+
+        Returns:
+          SQLiteBlobFileSystem: file system.
+        """
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_path:
+            database_path = os.path.join(temp_path, "test.db")
+            connection = sqlite3.connect(database_path)
+            try:
+                connection.execute(f"PRAGMA encoding = '{encoding:s}'")
+                connection.execute("CREATE TABLE items (name TEXT, data BLOB)")
+                connection.executemany(
+                    "INSERT INTO items VALUES (?, ?)",
+                    [("blob", b"abc"), ("text", "h\u00e9"), ("empty", "")],
+                )
+                connection.execute(
+                    "CREATE TABLE no_rowid (name TEXT PRIMARY KEY, data BLOB) "
+                    "WITHOUT ROWID"
+                )
+                connection.execute("INSERT INTO no_rowid VALUES ('text', 'h\u00e9')")
+                connection.execute("CREATE TABLE own_rowid (_rowid_ TEXT, data BLOB)")
+                connection.commit()
+            finally:
+                connection.close()
+
+            with open(database_path, "rb") as file_object:
+                database_data = file_object.read()
+
+        database_object = _TestDatabase()
+        database_object.Open(io.BytesIO(database_data))
+        self.addCleanup(database_object.Close)
+
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_SQLITE_BLOB,
+            table_name="items",
+            column_name="data",
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_FAKE, location="/"
+            ),
+        )
+        file_system = sqlite_blob_file_system.SQLiteBlobFileSystem(
+            context.Context(), path_spec
+        )
+        file_system._database_object = database_object
+        return file_system
+
+    def _NewPathSpec(self, **kwargs):
+        """Creates a SQLite blob path specification.
+
+        Args:
+          kwargs (dict): values that differ from the data column of items.
+
+        Returns:
+          SQLiteBlobPathSpec: path specification.
+        """
+        arguments = {"table_name": "items", "column_name": "data"}
+        arguments.update(kwargs)
+        return path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_SQLITE_BLOB,
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_FAKE, location="/"
+            ),
+            **arguments,
+        )
+
+    def testHasRowIdentifier(self):
+        """Tests the _HasRowIdentifier function."""
+        file_system = self._CreateFileSystem()
+        self.assertTrue(file_system._HasRowIdentifier("items"))
+        self.assertFalse(file_system._HasRowIdentifier("no_rowid"))
+        self.assertFalse(file_system._HasRowIdentifier("bogus"))
+        # A column named _rowid_ hides the row identifier.
+        self.assertFalse(file_system._HasRowIdentifier("own_rowid"))
+
+        # Without the extended column information the columns are still checked.
+        file_system = self._CreateFileSystem()
+        file_system._database_object.query_results = {
+            "PRAGMA table_xinfo": OSError("unsupported")
+        }
+        self.assertTrue(file_system._HasRowIdentifier("items"))
+        self.assertFalse(file_system._HasRowIdentifier("own_rowid"))
+
+    def testIsUTF16EncodingWithQueryFailure(self):
+        """Tests the _IsUTF16Encoding function when the query fails."""
+        file_system = self._CreateFileSystem(encoding="UTF-16le")
+        file_system._database_object.query_results = {
+            "PRAGMA encoding": OSError("damaged")
+        }
+        self.assertFalse(file_system._IsUTF16Encoding())
+
+    def testGetBlobSizeByPathSpecOfInvalidPathSpec(self):
+        """Tests GetBlobSizeByPathSpec on path specifications without a blob."""
+        file_system = self._CreateFileSystem()
+
+        path_spec = self._NewPathSpec(row_index=0)
+        self.assertEqual(file_system.GetBlobSizeByPathSpec(path_spec), 3)
+
+        path_spec.table_name = None
+        self.assertIsNone(file_system.GetBlobSizeByPathSpec(path_spec))
+
+        test_cases = (
+            {"column_name": "bogus", "row_index": 0},
+            # Neither a row condition nor a row index.
+            {},
+            {"row_condition": ("bogus", "==", "blob")},
+            {"row_condition": ("name", "!=", "blob")},
+        )
+        for kwargs in test_cases:
+            path_spec = self._NewPathSpec(**kwargs)
+            self.assertIsNone(file_system.GetBlobSizeByPathSpec(path_spec), kwargs)
+
+        file_system._database_object.query_results = {
+            "SELECT typeof": OSError("damaged")
+        }
+        path_spec = self._NewPathSpec(row_index=0)
+        self.assertIsNone(file_system.GetBlobSizeByPathSpec(path_spec))
+
+        file_system._database_object = None
+        self.assertIsNone(file_system.GetBlobSizeByPathSpec(path_spec))
+
+    def testGetBlobSizeByPathSpecOfUTF16Text(self):
+        """Tests GetBlobSizeByPathSpec on UTF-16 text values."""
+        file_system = self._CreateFileSystem(encoding="UTF-16le")
+
+        path_spec = self._NewPathSpec(row_condition=("name", "==", "empty"))
+        self.assertEqual(file_system.GetBlobSizeByPathSpec(path_spec), 0)
+
+        # The UTF-8 size of "h\u00e9" is 3 bytes.
+        path_specs = (
+            self._NewPathSpec(row_condition=("name", "==", "text")),
+            self._NewPathSpec(row_index=1),
+            self._NewPathSpec(table_name="no_rowid", row_index=0),
+        )
+        for path_spec in path_specs:
+            self.assertEqual(file_system.GetBlobSizeByPathSpec(path_spec), 3)
+
+        # The text value cannot be read or is no longer there.
+        for result in (OSError("damaged"), [], [(None,)]):
+            file_system._database_object.query_results = {'SELECT "data"': result}
+            for path_spec in path_specs:
+                self.assertIsNone(file_system.GetBlobSizeByPathSpec(path_spec))
+
+    def testGetNumberOfBlobRowsWithFailures(self):
+        """Tests the GetNumberOfBlobRows function when the rows cannot be counted."""
+        file_system = self._CreateFileSystem()
+        self.assertEqual(file_system.GetNumberOfBlobRows("items", "data"), 3)
+        self.assertEqual(file_system.GetNumberOfBlobRows("items", "bogus"), 0)
+
+        for result in (OSError("damaged"), [], [()], [("3",)]):
+            file_system._database_object.query_results = {"SELECT COUNT": result}
+            self.assertEqual(file_system.GetNumberOfBlobRows("items", "data"), 0)
+
+        file_system._database_object = None
+        self.assertEqual(file_system.GetNumberOfBlobRows("items", "data"), 0)
+
+    def testGetRowBlobSizesWithFailures(self):
+        """Tests the GetRowBlobSizes function when the rows cannot be read."""
+        file_system = self._CreateFileSystem()
+
+        test_cases = (
+            ("items", "SELECT _rowid_, typeof", [(1,), (2, b"blob", 3)], [(1, 3)]),
+            ("no_rowid", "SELECT typeof", [(1,), (b"blob", 3)], [(1, 3)]),
+            ("items", "SELECT _rowid_, typeof", OSError("damaged"), []),
+        )
+        for table_name, query_start, result, expected_sizes in test_cases:
+            file_system._database_object.query_results = {query_start: result}
+            sizes = list(file_system.GetRowBlobSizes(table_name, "data"))
+            self.assertEqual(sizes, expected_sizes)
+
+        self.assertEqual(list(file_system.GetRowBlobSizes("items", "bogus")), [])
+
+        file_system._database_object = None
+        self.assertEqual(list(file_system.GetRowBlobSizes("items", "data")), [])
+
+    def testGetRowIdentifierWithoutTableName(self):
+        """Tests the GetRowIdentifier function without a table name."""
+        file_system = self._CreateFileSystem()
+        list(file_system.GetRowBlobSizes("items", "data"))
+
+        self.assertEqual(file_system.GetRowIdentifier("items", 1), 2)
+        self.assertIsNone(file_system.GetRowIdentifier("", 1))
+        self.assertIsNone(file_system.GetRowIdentifier(None, 1))
 
 
 class SQLiteBlobFileSystemTest(shared_test_lib.BaseTestCase):
@@ -419,6 +681,27 @@ class SQLiteBlobFileSystemTest(shared_test_lib.BaseTestCase):
             self.assertIsNotNone(mixed_entry)
             self.assertEqual(mixed_entry.name, "WHERE data == 'hello'")
             self.assertEqual(mixed_entry.size, 5)
+
+    def testOpenWithoutParent(self):
+        """Tests the Open function on a path specification without parent."""
+        fake_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_FAKE, location="/"
+        )
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_SQLITE_BLOB,
+            table_name="myfiles",
+            column_name="blobs",
+            parent=fake_path_spec,
+        )
+        path_spec.parent = None
+
+        file_system = sqlite_blob_file_system.SQLiteBlobFileSystem(
+            context.Context(), path_spec
+        )
+        with self.assertRaisesRegex(errors.PathSpecError, "without parent"):
+            file_system.Open()
+
+        self.assertFalse(file_system._is_open)
 
 
 if __name__ == "__main__":

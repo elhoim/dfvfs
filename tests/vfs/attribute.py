@@ -128,6 +128,39 @@ class AttributeTest(shared_test_lib.BaseTestCase):
         self.assertIsNone(stat_attribute.mode)
         self.assertEqual(stat_attribute.TYPE_FILE, definitions.FILE_ENTRY_TYPE_FILE)
 
+    def testGetExtentsDefault(self):
+        """Tests the GetExtents function of the attribute interface."""
+        self.assertEqual(attribute.Attribute().GetExtents(), [])
+
+    def testReadOfShortExtendedAttribute(self):
+        """Tests a chunked read of an attribute with less data than its size."""
+        native_attribute = _FakeLibyalExtendedAttribute("user.short", b"abcdef")
+        native_attribute.get_size = lambda: 20
+        extended_attribute = attribute.LibyalExtendedAttribute(native_attribute)
+        extended_attribute._MAXIMUM_READ_CHUNK_SIZE = 4
+
+        self.assertEqual(extended_attribute.read(), b"abcdef")
+
+    def testReadWithSeekFailure(self):
+        """Tests that a read error is kept if the offset cannot be restored."""
+        native_attribute = _FakeLibyalExtendedAttribute("user.damaged", b"abcdef")
+
+        def _FailRead(_size=None):
+            """Raises OSError."""
+            raise OSError("read failure")
+
+        def _FailSeek(_offset, _whence=os.SEEK_SET):
+            """Raises OSError."""
+            raise OSError("seek failure")
+
+        native_attribute.read_buffer = _FailRead
+        native_attribute.seek_offset = _FailSeek
+        extended_attribute = attribute.LibyalExtendedAttribute(native_attribute)
+        extended_attribute._MAXIMUM_READ_CHUNK_SIZE = 4
+
+        with self.assertRaisesRegex(OSError, "read failure"):
+            extended_attribute.read(6)
+
 
 if __name__ == "__main__":
     unittest.main()

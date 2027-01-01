@@ -4,6 +4,7 @@
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 from dfvfs.resolver import resolver
@@ -14,6 +15,8 @@ from tests import test_lib as shared_test_lib
 
 class EncryptedStreamFileSystemTest(shared_test_lib.BaseTestCase):
     """Tests the compressed stream file system."""
+
+    # pylint: disable=protected-access
 
     _RC4_KEY = b"rc4test"
 
@@ -132,6 +135,31 @@ class EncryptedStreamFileSystemTest(shared_test_lib.BaseTestCase):
         self.assertIsNone(
             resolver.Resolver.key_chain.GetCredential(aes_path_spec, "key")
         )
+
+    def testOpenWithIncompletePathSpec(self):
+        """Tests the Open function on an incomplete path specification."""
+        fake_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_FAKE, location="/"
+        )
+        test_cases = (
+            ("parent", "without parent"),
+            ("encryption_method", "encryption method"),
+        )
+        for attribute_name, expected_message in test_cases:
+            path_spec = path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_ENCRYPTED_STREAM,
+                encryption_method=definitions.ENCRYPTION_METHOD_AES,
+                parent=fake_path_spec,
+            )
+            setattr(path_spec, attribute_name, None)
+
+            file_system = encrypted_stream_file_system.EncryptedStreamFileSystem(
+                context.Context(), path_spec
+            )
+            with self.assertRaisesRegex(errors.PathSpecError, expected_message):
+                file_system.Open()
+
+            self.assertFalse(file_system._is_open)
 
 
 if __name__ == "__main__":

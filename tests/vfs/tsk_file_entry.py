@@ -2937,6 +2937,153 @@ class TSKFileEntryTestUfs1(shared_test_lib.BaseTestCase):
         self.assertIsNotNone(data_stream)
 
 
+class _FakeTSKFileSystem:
+    """Fake TSK file system of a specific file system type."""
+
+    # pylint: disable=invalid-name,unused-argument
+
+    PATH_SEPARATOR = "/"
+    LOCATION_ROOT = "/"
+
+    def __init__(self, type_name=None):
+        """Initializes a fake TSK file system.
+
+        Args:
+          type_name (Optional[str]): name of the file system type.
+        """
+        super().__init__()
+        self._type_name = type_name
+
+    def DirnamePath(self, path):
+        """Determines the directory name of the path.
+
+        Args:
+          path (str): path.
+
+        Returns:
+          str: directory name.
+        """
+        return path.rpartition("/")[0]
+
+    def GetRootInode(self):
+        """Retrieves the root inode."""
+        return 2
+
+    def GetTSKFileByPathSpec(self, path_spec):
+        """Retrieves the TSK file of a path specification, which is not available.
+
+        Args:
+          path_spec (PathSpec): path specification.
+        """
+        return None
+
+    def IsExt(self):
+        """Determines if the file system is ext."""
+        return self._type_name == "ext"
+
+    def IsHFS(self):
+        """Determines if the file system is HFS."""
+        return self._type_name == "hfs"
+
+    def IsNTFS(self):
+        """Determines if the file system is NTFS."""
+        return self._type_name == "ntfs"
+
+
+class TSKFileEntryWithFakeFileSystemTest(shared_test_lib.BaseTestCase):
+    """Tests the TSK file entry with a fake file system and TSK file."""
+
+    # pylint: disable=protected-access
+
+    def _NewFileEntry(self, type_name=None, attributes=(), **kwargs):
+        """Creates a file entry of a fake TSK file.
+
+        Args:
+          type_name (Optional[str]): name of the file system type.
+          attributes (Optional[list[object]]): attributes of the TSK file.
+          kwargs (dict): other arguments of the file entry.
+
+        Returns:
+          TSKFileEntry: file entry.
+        """
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_TSK,
+            location="/directory/file",
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_FAKE, location="/"
+            ),
+        )
+        return tsk_file_entry.TSKFileEntry(
+            context.Context(),
+            _FakeTSKFileSystem(type_name=type_name),
+            path_spec,
+            tsk_file=_FakeIterableTSKFile(list(attributes)),
+            **kwargs,
+        )
+
+    def testGetAttributesOnExt(self):
+        """Tests that the attributes of an ext file entry are extended attributes."""
+        attribute = types.SimpleNamespace(
+            info=types.SimpleNamespace(
+                id=1, name=b"user.test", size=4, type=pytsk3.TSK_FS_ATTR_TYPE_DEFAULT
+            )
+        )
+        file_entry = self._NewFileEntry(type_name="ext", attributes=[attribute])
+
+        attributes = file_entry._GetAttributes()
+
+        self.assertEqual(len(attributes), 1)
+        self.assertIsInstance(attributes[0], tsk_attribute.TSKExtendedAttribute)
+        self.assertEqual(attributes[0].name, "user.test")
+
+    def testGetDataStreamsWithAttributeWithoutInformation(self):
+        """Tests that attributes without information are not data streams."""
+        attributes = [
+            types.SimpleNamespace(info=None),
+            _FakeDataAttribute(0, []),
+        ]
+        attributes[1].info.type = pytsk3.TSK_FS_ATTR_TYPE_NTFS_DATA
+        file_entry = self._NewFileEntry(type_name="ntfs", attributes=attributes)
+
+        self.assertEqual(file_entry.number_of_data_streams, 1)
+
+    def testGetFileObjectPathSpecDataStream(self):
+        """Tests the data stream of the path specification used by GetFileObject."""
+        opened_path_specs = []
+
+        def _OpenFileObject(_cls, path_spec_object, resolver_context=None):
+            """Records the path specification."""
+            opened_path_specs.append((path_spec_object, resolver_context))
+            return "file object"
+
+        original_function = resolver.Resolver.__dict__["OpenFileObject"]
+        resolver.Resolver.OpenFileObject = classmethod(_OpenFileObject)
+        try:
+            # The HFS DECOMP fork is opened as the default data stream.
+            for data_stream_name in ("DECOMP", ""):
+                file_entry = self._NewFileEntry(type_name="hfs")
+                file_entry._data_streams = [types.SimpleNamespace(name="DECOMP")]
+                file_entry.path_spec.data_stream = "rsrc"
+
+                file_object = file_entry.GetFileObject(
+                    data_stream_name=data_stream_name
+                )
+
+                self.assertEqual(file_object, "file object")
+                self.assertIsNone(opened_path_specs[-1][0].data_stream)
+                self.assertEqual(file_entry.path_spec.data_stream, "rsrc")
+        finally:
+            resolver.Resolver.OpenFileObject = original_function
+
+        self.assertEqual(len(opened_path_specs), 2)
+
+    def testGetParentFileEntryWithoutTSKFile(self):
+        """Tests GetParentFileEntry when the parent cannot be opened."""
+        file_entry = self._NewFileEntry(parent_inode=11)
+
+        self.assertIsNone(file_entry.GetParentFileEntry())
+
+
 class TSKFileEntryParentInodeTest(shared_test_lib.BaseTestCase):
     """Tests that sub file entries open their parent by inode."""
 

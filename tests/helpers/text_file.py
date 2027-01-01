@@ -492,6 +492,43 @@ class TextFileTest(shared_test_lib.BaseTestCase):
         self.assertEqual(lazy_text.readline(), "line1\n")
         self.assertEqual(lazy_text.readlines(), ["line2\n"])
 
+    def testReadLineUTF16BigEndian(self):
+        """Tests readline on big-endian UTF-16 data with a byte-order mark."""
+        # The bytes of the first 2 characters contain an end-of-line that is not
+        # aligned to a character.
+        data = b"\xfe\xff" + "\u4100\u0a41\nsecond\n".encode("utf-16-be")
+        text_file_object = text_file.TextFile(
+            TestFileObject(data), encoding="utf-16-be"
+        )
+
+        self.assertEqual(text_file_object.readline(), "\u4100\u0a41\n")
+        self.assertEqual(text_file_object.readline(), "second\n")
+        self.assertEqual(text_file_object.readline(), "")
+
+    def testReadLineWithShortReads(self):
+        """Tests readline on a file object that returns 1 byte per read."""
+
+        class _ShortReadFileObject(TestFileObject):
+            """File-like object that returns at most 1 byte per read."""
+
+            def read(self, size):
+                """Reads data at the current offset."""
+                return super().read(min(size, 1))
+
+        text_file_object = text_file.TextFile(
+            _ShortReadFileObject(b"ab\r\ncd"), end_of_line="\r\n"
+        )
+
+        self.assertEqual(text_file_object.readline(), "ab\r\n")
+        self.assertEqual(text_file_object.readline(), "cd")
+
+    def testReadLineRemovesByteOrderMark(self):
+        """Tests that a byte-order mark that is decoded is removed."""
+        data = "\ufeffab\n".encode("gb18030")
+        text_file_object = text_file.TextFile(TestFileObject(data), encoding="gb18030")
+
+        self.assertEqual(text_file_object.readline(), "ab\n")
+
 
 if __name__ == "__main__":
     unittest.main()

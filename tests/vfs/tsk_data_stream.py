@@ -433,6 +433,47 @@ class TSKDataStreamTestNTFS(shared_test_lib.BaseTestCase):
             [],
         )
 
+    def _GetExtentsOfRuns(self, size, runs):
+        """Retrieves the extents of an attribute with blocks of 512 bytes.
+
+        Args:
+          size (int): size of the attribute data.
+          runs (list[tuple[int, int]]): block address and number of blocks per run.
+
+        Returns:
+          list[tuple[int, int]]: offset and size per extent.
+        """
+
+        class _Attribute:
+            """Fake pytsk3 attribute yielding the runs."""
+
+            info = types.SimpleNamespace(size=size)
+
+            def __iter__(self):
+                """Yields the runs."""
+                for address, number_of_blocks in runs:
+                    yield types.SimpleNamespace(
+                        addr=address, flags=0, len=number_of_blocks
+                    )
+
+        file_system = types.SimpleNamespace(
+            GetFsInfo=lambda: types.SimpleNamespace(
+                info=types.SimpleNamespace(block_size=512)
+            )
+        )
+        extents = tsk_data_stream.GetTSKAttributeExtents(file_system, _Attribute())
+        return [(extent.offset, extent.size) for extent in extents]
+
+    def testGetExtentsWithRunsBeyondTheSize(self):
+        """Tests that runs after the end of the attribute data are ignored."""
+        extents = self._GetExtentsOfRuns(512, [(10, 1), (20, 1)])
+        self.assertEqual(extents, [(5120, 512)])
+
+    def testGetExtentsWithEmptyRun(self):
+        """Tests that the extents end at a run without blocks."""
+        extents = self._GetExtentsOfRuns(1024, [(10, 1), (20, 0), (30, 1)])
+        self.assertEqual(extents, [(5120, 512)])
+
 
 if __name__ == "__main__":
     unittest.main()

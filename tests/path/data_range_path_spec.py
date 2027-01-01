@@ -72,6 +72,19 @@ class DataRangePathSpecTest(test_lib.PathSpecTestCase):
 
         self.assertEqual(path_spec.comparable, expected_comparable)
 
+    def testInitializeWithInvalidRange(self):
+        """Tests the initialization with a range value that is not allowed."""
+        for value in (-1, True, "1"):
+            with self.assertRaisesRegex(ValueError, "Invalid range offset"):
+                data_range_path_spec.DataRangePathSpec(
+                    parent=self._path_spec, range_offset=value, range_size=1
+                )
+
+            with self.assertRaisesRegex(ValueError, "Invalid range size"):
+                data_range_path_spec.DataRangePathSpec(
+                    parent=self._path_spec, range_offset=1, range_size=value
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

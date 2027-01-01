@@ -4,6 +4,7 @@
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 from dfvfs.vfs import apfs_container_file_entry
@@ -14,6 +15,8 @@ from tests import test_lib as shared_test_lib
 
 class APFSContainerFileEntryTest(shared_test_lib.BaseTestCase):
     """APFS container file entry tests."""
+
+    # pylint: disable=protected-access
 
     def setUp(self):
         """Sets up the needed objects used throughout the test."""
@@ -256,6 +259,30 @@ class APFSContainerFileEntryTest(shared_test_lib.BaseTestCase):
 
         self.assertIsNotNone(file_entry)
         self.assertFalse(file_entry.IsLocked())
+
+    def testInitializeWithMissingVolume(self):
+        """Test the __init__ function on a non-existing volume."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_APFS_CONTAINER,
+            volume_index=99,
+            parent=self._raw_path_spec,
+        )
+        with self.assertRaisesRegex(errors.BackEndError, "Missing fsapfs volume"):
+            apfs_container_file_entry.APFSContainerFileEntry(
+                self._resolver_context, self._file_system, path_spec
+            )
+
+    def testVirtualRootProperties(self):
+        """Tests the properties of the virtual root file entry."""
+        file_entry = self._file_system.GetFileEntryByPathSpec(
+            self._apfs_container_path_spec
+        )
+
+        self.assertIsNone(file_entry.size)
+        self.assertFalse(file_entry.IsLocked())
+
+        file_entry.entry_type = definitions.FILE_ENTRY_TYPE_FILE
+        self.assertIsNone(file_entry._GetDirectory())
 
 
 class APFSContainerFileEntryTestEncrypted(shared_test_lib.BaseTestCase):

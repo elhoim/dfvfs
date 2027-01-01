@@ -298,6 +298,83 @@ class SQLiteDatabaseFileTest(shared_test_lib.BaseTestCase):
         self.assertEqual(capped_db._temp_file_path, "")
         self.assertEqual(len(oversized_file.read_sizes), 1)
 
+    def _OpenDatabase(self, number_of_rows=1):
+        """Opens a test database.
+
+        Args:
+          number_of_rows (Optional[int]): number of rows to store.
+
+        Returns:
+          SQLiteDatabaseFile: opened database file.
+        """
+        database_object = sqlite_database.SQLiteDatabaseFile()
+        database_object.Open(TestFileObject(self._CreateDatabase(number_of_rows)))
+        self.addCleanup(database_object.Close)
+        return database_object
+
+    def testDestructor(self):
+        """Tests that the database is closed when it is deleted."""
+        database_object = self._OpenDatabase()
+        temp_file_path = database_object._temp_file_path
+
+        database_object.__del__()  # pylint: disable=unnecessary-dunder-call
+
+        self.assertIsNone(database_object._connection)
+        self.assertFalse(os.path.exists(temp_file_path))
+
+    def testCloseWithoutTemporaryFile(self):
+        """Tests the Close function if the temporary file is already removed."""
+        database_object = self._OpenDatabase()
+        temp_file_path = database_object._temp_file_path
+        database_object._temp_file_path = os.path.join(temp_file_path, "bogus")
+        self.addCleanup(os.remove, temp_file_path)
+
+        database_object.Close()
+
+        self.assertEqual(database_object._temp_file_path, "")
+        self.assertIsNone(database_object._connection)
+
+    def testQueryFailures(self):
+        """Tests that errors of SQLite queries are raised as OSError."""
+
+        def _Execute(_query):
+            """Raises a SQLite error."""
+            raise sqlite3.DatabaseError("damaged")
+
+        database_object = self._OpenDatabase()
+        database_object._cursor = types.SimpleNamespace(execute=_Execute)
+
+        with self.assertRaisesRegex(OSError, "number of rows of table: items"):
+            database_object.GetNumberOfRows("items")
+        with self.assertRaisesRegex(OSError, "columns of table: items"):
+            database_object.HasColumn("items", "data")
+        with self.assertRaisesRegex(OSError, "query tables"):
+            database_object.HasTable("items")
+
+    def testOpenWhileOpen(self):
+        """Tests that opening again removes the previous temporary file."""
+        database_object = self._OpenDatabase()
+        temp_file_path = database_object._temp_file_path
+
+        database_object.Open(TestFileObject(self._CreateDatabase(2)))
+
+        self.assertFalse(os.path.exists(temp_file_path))
+        self.assertNotEqual(database_object._temp_file_path, temp_file_path)
+
+    def testOpenWithoutSizeExceedingMaximum(self):
+        """Tests the maximum size if the size of the file is not known."""
+        database_data = self._CreateDatabase(1)
+        file_object = io.BytesIO(database_data)
+
+        database_object = sqlite_database.SQLiteDatabaseFile()
+        database_object._MAXIMUM_DATABASE_SIZE = len(database_data) - 1
+
+        with self.assertRaisesRegex(OSError, "exceeds maximum"):
+            database_object.Open(file_object)
+
+        self.assertEqual(database_object._temp_file_path, "")
+        self.assertIsNone(database_object._connection)
+
 
 if __name__ == "__main__":
     unittest.main()

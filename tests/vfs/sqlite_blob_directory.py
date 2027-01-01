@@ -80,6 +80,21 @@ class SQLiteBlobDirectoryTest(shared_test_lib.BaseTestCase):
         entries = list(directory.entries)
         self.assertEqual(len(entries), 4)
 
+    def testGetNumberOfEntriesWithoutColumn(self):
+        """Tests the GetNumberOfEntries function without a table and column name."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_SQLITE_BLOB,
+            table_name="myblobs",
+            column_name="blobs",
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_FAKE, location="/"
+            ),
+        )
+        path_spec.column_name = None
+        directory = sqlite_blob_directory.SQLiteBlobDirectory(None, path_spec)
+
+        self.assertEqual(directory.GetNumberOfEntries(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

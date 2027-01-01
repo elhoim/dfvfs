@@ -446,6 +446,52 @@ class FATFileEntryTest(shared_test_lib.BaseTestCase):
         self.assertIsNotNone(parent_entry)
         self.assertTrue(parent_entry.IsRoot())
 
+    def _NewFileEntryWithoutLocation(self, is_root=False, **kwargs):
+        """Creates a file entry of a fake file entry without a location.
+
+        Args:
+          is_root (Optional[bool]): True if the file entry is the root file entry.
+          kwargs (dict): attributes of the fake pyfsfat file entry.
+
+        Returns:
+          FATFileEntry: file entry of a file system with a test volume.
+        """
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_FAT,
+            identifier=16,
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_FAKE, location="/"
+            ),
+        )
+        file_system = fat_file_system.FATFileSystem(self._resolver_context, path_spec)
+        file_system._fsfat_volume = shared_test_lib.TestVolume()
+        kwargs.setdefault("name", "file")
+        fsfat_file_entry = types.SimpleNamespace(**kwargs)
+        return fat_file_entry.FATFileEntry(
+            self._resolver_context,
+            file_system,
+            path_spec,
+            fsfat_file_entry=fsfat_file_entry,
+            is_root=is_root,
+        )
+
+    def testGetParentFileEntryOfRoot(self):
+        """Tests the GetParentFileEntry function on the root file entry."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            is_root=True, file_attribute_flags=0
+        )
+        # Without the check for the root file entry "/" would be looked up.
+        file_entry.path_spec.location = "/file"
+
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(file_entry._file_system._fsfat_volume.calls, [])
+
+    def testGetParentFileEntryWithoutLocation(self):
+        """Tests the GetParentFileEntry function without a location."""
+        file_entry = self._NewFileEntryWithoutLocation(file_attribute_flags=0)
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(file_entry._file_system._fsfat_volume.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

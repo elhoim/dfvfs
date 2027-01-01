@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the file entry implementation using SQLite blob."""
 
+import copy
 import unittest
 
 from dfvfs.lib import definitions
@@ -14,6 +15,8 @@ from tests import test_lib as shared_test_lib
 
 class SQLiteBlobFileEntryTest(shared_test_lib.BaseTestCase):
     """Tests for the SQLite blob file entry."""
+
+    # pylint: disable=protected-access
 
     def setUp(self):
         """Sets up the needed objects used throughout the test."""
@@ -174,6 +177,23 @@ class SQLiteBlobFileEntryTest(shared_test_lib.BaseTestCase):
 
         self.assertEqual(len(sub_file_entry_names), len(expected_sub_file_entry_names))
         self.assertEqual(sorted(sub_file_entry_names), expected_sub_file_entry_names)
+
+    def testDirectoryOfRowFileEntry(self):
+        """Tests the _GetDirectory function on a row file entry."""
+        file_entry = self._file_system.GetFileEntryByPathSpec(
+            self._sqlite_blob_path_spec_2
+        )
+        self.assertIsNone(file_entry._GetDirectory())
+
+    def testVirtualFileEntryWithoutColumn(self):
+        """Tests the virtual root file entry without a table and column name."""
+        file_entry = self._file_system.GetRootFileEntry()
+        path_spec = copy.copy(file_entry.path_spec)
+        path_spec.table_name = None
+        file_entry.path_spec = path_spec
+
+        self.assertEqual(file_entry.name, "")
+        self.assertIsNone(file_entry.GetParentFileEntry())
 
 
 if __name__ == "__main__":

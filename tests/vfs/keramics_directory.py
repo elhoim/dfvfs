@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the directory implementation using pykeramics."""
 
+import types
 import unittest
 
 try:
@@ -85,6 +86,15 @@ class KeramicsDirectoryTest(shared_test_lib.BaseTestCase):
 
         entries = list(directory.entries)
         self.assertEqual(len(entries), 4)
+
+    def testEntriesWithoutLocation(self):
+        """Tests that a path specification without a location has no entries."""
+        path_spec = types.SimpleNamespace(location=None)
+        directory = keramics_directory.KeramicsDirectory(
+            self._file_system, path_spec, None
+        )
+
+        self.assertEqual(list(directory.entries), [])
 
 
 if __name__ == "__main__":

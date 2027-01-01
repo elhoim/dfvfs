@@ -47,6 +47,17 @@ class Base64DecoderTestCase(test_lib.DecoderTestCase):
         with self.assertRaises(errors.BackEndError):
             padded_decoder.Decode(b"SGVsbG8=", finalize=True)
 
+    def testDecodeWithUnsupportedData(self):
+        """Tests the Decode method with data that cannot be decoded."""
+        decoder = base64_decoder.Base64Decoder()
+        with self.assertRaisesRegex(errors.BackEndError, "encoded data type"):
+            decoder.Decode("YQ==")
+
+        # Padding followed by data that belongs to the next block.
+        decoder = base64_decoder.Base64Decoder()
+        with self.assertRaisesRegex(errors.BackEndError, "after padding"):
+            decoder.Decode(b"YQ==ab")
+
 
 if __name__ == "__main__":
     unittest.main()

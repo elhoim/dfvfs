@@ -463,6 +463,32 @@ class FileEntryTest(shared_test_lib.BaseTestCase):
             located_entry._ResolveSymbolicLinkTarget("target.txt"), "/sub/target.txt"
         )
 
+    def testResolveSymbolicLinkTarget(self):
+        """Tests the _ResolveSymbolicLinkTarget function."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_FAKE, location="/a/b/link"
+        )
+        test_file_entry = TestFileEntry(
+            self._resolver_context, self._file_system, path_spec
+        )
+        test_cases = (
+            ("", ""),
+            ("file", "/a/b/file"),
+            ("../file", "/a/file"),
+            ("./../../../file", "/file"),
+            ("/c/../d", "/d"),
+        )
+        for link_target, expected_path in test_cases:
+            path = test_file_entry._ResolveSymbolicLinkTarget(link_target)
+            self.assertEqual(path, expected_path, link_target)
+
+    def testGetStatAttributeDefault(self):
+        """Tests the GetStatAttribute function."""
+        test_file_entry = TestFileEntry(
+            self._resolver_context, self._file_system, self._path_spec
+        )
+        self.assertIsNone(test_file_entry.GetStatAttribute())
+
 
 if __name__ == "__main__":
     unittest.main()

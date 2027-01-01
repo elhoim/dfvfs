@@ -48,6 +48,14 @@ class FactoryTest(unittest.TestCase):
 
         self.assertIsNotNone(test_volume_system)
 
+    def testUnregisteredVolumeSystem(self):
+        """Tests deregistering and creating an unregistered volume system."""
+        with self.assertRaisesRegex(KeyError, "TEST not set"):
+            factory.Factory.DeregisterVolumeSystem(TestVolumeSystem)
+
+        with self.assertRaisesRegex(KeyError, "TEST not set"):
+            factory.Factory.NewVolumeSystem("TEST")
+
 
 if __name__ == "__main__":
     unittest.main()

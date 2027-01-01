@@ -95,6 +95,27 @@ class FactoryTest(unittest.TestCase):
 
         self.assertEqual(missing_properties, [])
 
+    def testUnregisteredPathSpecType(self):
+        """Tests deregistering and creating an unregistered type."""
+        number_of_path_spec_types = len(factory.Factory._path_spec_types)
+
+        with self.assertRaisesRegex(KeyError, "not set"):
+            factory.Factory.DeregisterPathSpec(test_lib.TestPathSpec)
+
+        with self.assertRaisesRegex(KeyError, "not set"):
+            factory.Factory.NewPathSpec("bogus")
+
+        self.assertEqual(
+            len(factory.Factory._path_spec_types), number_of_path_spec_types
+        )
+
+    def testNewPathSpecWithoutParentValue(self):
+        """Tests NewPathSpec with a parent argument that is None."""
+        path_spec = factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_MOUNT, identifier="C", parent=None
+        )
+        self.assertIsNone(path_spec.parent)
+
 
 if __name__ == "__main__":
     unittest.main()

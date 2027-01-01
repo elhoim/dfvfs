@@ -178,6 +178,11 @@ class PathSpecTest(test_lib.PathSpecTestCase):
 
         self.assertFalse(test_path_spec.IsVolumeSystemRoot())
 
+    def testInitializeWithUnsupportedParent(self):
+        """Tests the initialization with a parent that is not a path specification."""
+        with self.assertRaisesRegex(TypeError, "Unsupported parent type"):
+            TestPathSpec(parent="/image.raw")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 from dfvfs.vfs import lvm_file_entry
@@ -14,6 +15,8 @@ from tests import test_lib as shared_test_lib
 
 class LVMFileEntryTest(shared_test_lib.BaseTestCase):
     """Tests the LVM file entry."""
+
+    # pylint: disable=protected-access
 
     def setUp(self):
         """Sets up the needed objects used throughout the test."""
@@ -239,6 +242,55 @@ class LVMFileEntryTest(shared_test_lib.BaseTestCase):
         self.assertFalse(file_entry.IsLink())
         self.assertFalse(file_entry.IsPipe())
         self.assertFalse(file_entry.IsSocket())
+
+    def testInitializeWithMissingVolume(self):
+        """Test the __init__ function on a non-existing volume_index."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_LVM,
+            volume_index=99,
+            parent=self._lvm_path_spec.parent,
+        )
+        with self.assertRaisesRegex(errors.BackEndError, "Missing"):
+            lvm_file_entry.LVMFileEntry(
+                self._resolver_context, self._file_system, path_spec
+            )
+
+    def testGetDirectoryOnFile(self):
+        """Tests the _GetDirectory function on a file entry that is not one."""
+        file_entry = lvm_file_entry.LVMFileEntry(
+            self._resolver_context,
+            self._file_system,
+            self._lvm_path_spec,
+            is_virtual=True,
+        )
+        file_entry.entry_type = definitions.FILE_ENTRY_TYPE_FILE
+
+        self.assertIsNone(file_entry._GetDirectory())
+        self.assertEqual(file_entry.number_of_sub_file_entries, 0)
+
+    def testSizeOfVirtualRoot(self):
+        """Test the size property of the virtual root file entry."""
+        file_entry = self._file_system.GetFileEntryByPathSpec(self._lvm_path_spec)
+
+        self.assertIsNone(file_entry.size)
+
+    def testNameWithoutLocation(self):
+        """Test the name property without a location and volume_index."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_LVM,
+            location="/",
+            parent=self._lvm_path_spec.parent,
+        )
+        path_spec.location = None
+        file_entry = lvm_file_entry.LVMFileEntry(
+            self._resolver_context,
+            self._file_system,
+            path_spec,
+            is_root=True,
+            is_virtual=True,
+        )
+
+        self.assertEqual(file_entry.name, "")
 
 
 if __name__ == "__main__":

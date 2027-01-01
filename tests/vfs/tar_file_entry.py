@@ -765,6 +765,82 @@ class TARFileEntryTest(shared_test_lib.BaseTestCase):
         self.assertFalse(reg_entry.IsLink())
         self.assertIsNone(reg_entry.GetLinkedFileEntry())
 
+    def _NewPathSpec(self, location):
+        """Creates a path specification of a location.
+
+        Args:
+          location (str): location.
+
+        Returns:
+          TARPathSpec: path specification.
+        """
+        return path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_TAR,
+            location=location,
+            parent=self._os_path_spec,
+        )
+
+    def testGetSubFileEntryByName(self):
+        """Tests the GetSubFileEntryByName function."""
+        root_file_entry = self._file_system.GetRootFileEntry()
+
+        file_entry = root_file_entry.GetSubFileEntryByName("syslog")
+        self.assertEqual(file_entry.name, "syslog")
+
+        self.assertIsNone(root_file_entry.GetSubFileEntryByName("SYSLOG"))
+        sub_file_entry = root_file_entry.GetSubFileEntryByName(
+            "SYSLOG", case_sensitive=False
+        )
+        self.assertEqual(sub_file_entry.name, "syslog")
+
+        # A file has no sub file entries.
+        self.assertIsNone(file_entry.GetSubFileEntryByName("syslog"))
+
+    def testGetParentFileEntryWithoutParentDirectory(self):
+        """Tests GetParentFileEntry on a non-root entry without a parent."""
+        file_entry = tar_file_entry.TARFileEntry(
+            self._resolver_context,
+            self._file_system,
+            self._NewPathSpec("/"),
+            is_virtual=True,
+        )
+        self.assertIsNone(file_entry.GetParentFileEntry())
+
+    def testGetParentFileEntryOfBytesLocation(self):
+        """Tests GetParentFileEntry on a location that is a byte string."""
+        file_entry = self._file_system.GetFileEntryByPathSpec(
+            self._NewPathSpec("/syslog")
+        )
+        path_spec = self._NewPathSpec("/syslog")
+        file_entry.path_spec = path_spec
+
+        path_spec.location = b"/syslog"
+        self.assertEqual(file_entry.GetParentFileEntry().name, "")
+
+        # A location that cannot be decoded has no parent.
+        path_spec.location = b"/\xff"
+        self.assertIsNone(file_entry.GetParentFileEntry())
+
+    def testGetLinkedFileEntryWithoutTarget(self):
+        """Tests GetLinkedFileEntry on links that cannot be resolved."""
+        test_cases = (
+            (tarfile.SYMTYPE, ""),
+            # A hard link that refers outside of the archive.
+            (tarfile.LNKTYPE, "../target"),
+        )
+        for link_type, link_name in test_cases:
+            tar_info = tarfile.TarInfo("link")
+            tar_info.type = link_type
+            tar_info.linkname = link_name
+            file_entry = tar_file_entry.TARFileEntry(
+                self._resolver_context,
+                self._file_system,
+                self._NewPathSpec("/link"),
+                tar_info=tar_info,
+            )
+            self.assertTrue(file_entry.IsLink())
+            self.assertIsNone(file_entry.GetLinkedFileEntry())
+
 
 if __name__ == "__main__":
     unittest.main()

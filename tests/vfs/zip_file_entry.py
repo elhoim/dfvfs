@@ -654,6 +654,78 @@ class ZIPFileEntryTest(shared_test_lib.BaseTestCase):
         self.assertTrue(bar_parent.IsDirectory())
         self.assertEqual(bar_parent.path_spec.location, "/foo/")
 
+    def _NewPathSpec(self, location):
+        """Creates a path specification of a location.
+
+        Args:
+          location (str): location.
+
+        Returns:
+          ZipPathSpec: path specification.
+        """
+        return path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_ZIP,
+            location=location,
+            parent=self._os_path_spec,
+        )
+
+    def testGetSubFileEntryByName(self):
+        """Tests the GetSubFileEntryByName function."""
+        root_file_entry = self._file_system.GetRootFileEntry()
+
+        file_entry = root_file_entry.GetSubFileEntryByName("syslog")
+        self.assertEqual(file_entry.name, "syslog")
+
+        self.assertIsNone(root_file_entry.GetSubFileEntryByName("SYSLOG"))
+        sub_file_entry = root_file_entry.GetSubFileEntryByName(
+            "SYSLOG", case_sensitive=False
+        )
+        self.assertEqual(sub_file_entry.name, "syslog")
+
+        # A file has no sub file entries.
+        self.assertIsNone(file_entry.GetSubFileEntryByName("syslog"))
+
+    def testGetParentFileEntryWithoutParentDirectory(self):
+        """Tests GetParentFileEntry on a non-root entry without a parent."""
+        file_entry = zip_file_entry.ZipFileEntry(
+            self._resolver_context,
+            self._file_system,
+            self._NewPathSpec("/"),
+            is_virtual=True,
+        )
+        self.assertIsNone(file_entry.GetParentFileEntry())
+
+    def testGetParentFileEntryOfBytesLocation(self):
+        """Tests GetParentFileEntry on a location that is a byte string."""
+        file_entry = self._file_system.GetFileEntryByPathSpec(
+            self._NewPathSpec("/syslog")
+        )
+        path_spec = self._NewPathSpec("/syslog")
+        file_entry.path_spec = path_spec
+
+        path_spec.location = b"/syslog"
+        self.assertEqual(file_entry.GetParentFileEntry().name, "")
+
+        # A location that cannot be decoded has no parent.
+        path_spec.location = b"/\xff"
+        self.assertIsNone(file_entry.GetParentFileEntry())
+
+    def testModificationTimeWithInvalidDate(self):
+        """Test the modification_time property with invalid date and time values."""
+        for date_time in (None, (1980, 1), (2020, 13, 1, 0, 0, 0)):
+            file_entry = zip_file_entry.ZipFileEntry(
+                self._resolver_context,
+                self._file_system,
+                self._NewPathSpec("/syslog"),
+                zip_info=types.SimpleNamespace(
+                    date_time=date_time,
+                    external_attr=0,
+                    filename="syslog",
+                    is_dir=lambda: False,
+                ),
+            )
+            self.assertIsNone(file_entry.modification_time, date_time)
+
 
 if __name__ == "__main__":
     unittest.main()

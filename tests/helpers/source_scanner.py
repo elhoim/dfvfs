@@ -1841,6 +1841,216 @@ class SourceScannerTest(shared_test_lib.BaseTestCase):
         self.assertEqual(steps, 1)
         self.assertIsNone(directory_context.GetUnscannedScanNode())
 
+    def _StubResolver(self, name, function):
+        """Replaces a class method of the resolver for the duration of the test.
+
+        Args:
+          name (str): name of the class method.
+          function (function): replacement that is passed the path specification.
+        """
+        original_method = resolver.Resolver.__dict__[name]
+        self.addCleanup(setattr, resolver.Resolver, name, original_method)
+        setattr(
+            resolver.Resolver,
+            name,
+            classmethod(
+                lambda _cls, path_spec, resolver_context=None: function(path_spec)
+            ),
+        )
+
+    def testPartitionTableHasPartitions(self):
+        """Tests _PartitionTableHasPartitions on APM partitions."""
+
+        def _NewSubFileEntry(volume_offset, is_allocated=True):
+            """Creates a fake partition file entry."""
+            partition = types.SimpleNamespace(volume_offset=volume_offset)
+            return types.SimpleNamespace(
+                GetAPMPartition=lambda: partition,
+                IsAllocated=lambda: is_allocated,
+            )
+
+        sub_file_entries = []
+        file_entry = types.SimpleNamespace(
+            IsDirectory=lambda: True, sub_file_entries=sub_file_entries
+        )
+        self._StubResolver("OpenFileEntry", lambda _path_spec: file_entry)
+        source_path_spec = fake_path_spec.FakePathSpec(location="/")
+
+        def _HasPartitions():
+            """Determines if the APM has partitions."""
+            return self._source_scanner._PartitionTableHasPartitions(
+                definitions.TYPE_INDICATOR_APM, source_path_spec
+            )
+
+        # Only unallocated space.
+        sub_file_entries.append(_NewSubFileEntry(512, is_allocated=False))
+        self.assertFalse(_HasPartitions())
+
+        sub_file_entries.append(_NewSubFileEntry(512))
+        self.assertTrue(_HasPartitions())
+
+        # A partition at offset 0 contains the partition table itself.
+        sub_file_entries.append(_NewSubFileEntry(0))
+        self.assertFalse(_HasPartitions())
+
+    def testScanNodeOnLockedVolumeSystemRoot(self):
+        """Tests _ScanNode on a volume system root that is locked."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_GPT,
+            location="/",
+            parent=fake_path_spec.FakePathSpec(location="/image"),
+        )
+        scan_context = source_scanner.SourceScannerContext()
+        scan_node = scan_context.AddScanNode(path_spec, None)
+        scan_context.LockScanNode(path_spec)
+
+        self._source_scanner._ScanNode(scan_context, scan_node)
+
+        self.assertTrue(scan_node.scanned)
+        self.assertEqual(scan_node.sub_nodes, [])
+
+    def testScanVolumeSystemRootNode(self):
+        """Tests scanning a volume system root node again and too deep."""
+        test_path = self._GetTestFilePath(["apm.dmg"])
+        self._SkipIfPathNotExists(test_path)
+
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_APM,
+            location="/",
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_OS, location=test_path
+            ),
+        )
+        scan_context = source_scanner.SourceScannerContext()
+        scan_node = scan_context.AddScanNode(path_spec, None)
+
+        self._source_scanner._ScanVolumeSystemRootNode(
+            scan_context,
+            scan_node,
+            depth=self._source_scanner._MAXIMUM_SCAN_DEPTH,
+        )
+        self.assertEqual(scan_node.sub_nodes, [])
+
+        self._source_scanner._ScanVolumeSystemRootNode(
+            scan_context, scan_node, auto_recurse=False
+        )
+        sub_nodes = list(scan_node.sub_nodes)
+        self.assertNotEqual(sub_nodes, [])
+
+        # Existing scan nodes are reused.
+        self._source_scanner._ScanVolumeSystemRootNode(
+            scan_context, scan_node, auto_recurse=False
+        )
+        self.assertEqual(scan_node.sub_nodes, sub_nodes)
+
+    def testScanForFileSystemWithoutPrecedence(self):
+        """Tests ScanForFileSystem on a type without a defined precedence."""
+
+        class _TestSourceScanner(source_scanner.SourceScanner):
+            """Source scanner without preferred file system types."""
+
+            @classmethod
+            def _GetFileSystemTypePrecedence(cls):
+                """Retrieves the file system type precedence."""
+                return ()
+
+        test_path = self._GetTestFilePath(["ext2.raw"])
+        self._SkipIfPathNotExists(test_path)
+        source_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS, location=test_path
+        )
+
+        path_spec = _TestSourceScanner().ScanForFileSystem(source_path_spec)
+
+        self.assertEqual(path_spec.type_indicator, definitions.PREFERRED_EXT_BACK_END)
+
+    def _CreateLockedScanContext(self, type_indicator):
+        """Creates a scan context with a locked scan node.
+
+        Args:
+          type_indicator (str): type indicator of the locked scan node.
+
+        Returns:
+          tuple[SourceScannerContext, PathSpec]: scan context and path specification
+              of the locked scan node.
+        """
+        kwargs = {}
+        if type_indicator == definitions.TYPE_INDICATOR_APFS_CONTAINER:
+            kwargs["location"] = "/apfs1"
+
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            type_indicator,
+            parent=fake_path_spec.FakePathSpec(location="/locked"),
+            **kwargs,
+        )
+        scan_context = source_scanner.SourceScannerContext()
+        scan_context.AddScanNode(path_spec, None)
+        scan_context.LockScanNode(path_spec)
+        self.addCleanup(resolver.Resolver.key_chain.Empty)
+        return scan_context, path_spec
+
+    def testUnlockWithoutContainerFileEntry(self):
+        """Tests Unlock on an APFS container that cannot be opened."""
+        scan_context, path_spec = self._CreateLockedScanContext(
+            definitions.TYPE_INDICATOR_APFS_CONTAINER
+        )
+        self._StubResolver("OpenFileEntry", lambda _path_spec: None)
+
+        with self.assertRaisesRegex(errors.BackEndError, "container file entry"):
+            self._source_scanner.Unlock(scan_context, path_spec, "password", "test")
+
+        self.assertIsNone(
+            resolver.Resolver.key_chain.GetCredential(path_spec, "password")
+        )
+
+    def testUnlockCoreStorage(self):
+        """Tests Unlock of a Core Storage volume that stays locked."""
+        scan_context, path_spec = self._CreateLockedScanContext(
+            definitions.TYPE_INDICATOR_CS
+        )
+        key_chain = resolver.Resolver.key_chain
+        key_chain.SetCredential(path_spec, "password", "previous")
+
+        def _RaiseBackEndError(_path_spec):
+            """Raises a BackEndError."""
+            raise errors.BackEndError("cannot open")
+
+        # A failure restores the previous credential.
+        self._StubResolver("OpenFileObject", _RaiseBackEndError)
+        with self.assertRaisesRegex(errors.BackEndError, "cannot open"):
+            self._source_scanner.Unlock(scan_context, path_spec, "password", "new")
+
+        self.assertEqual(key_chain.GetCredential(path_spec, "password"), "previous")
+
+        # The EncryptedRoot.plist is kept if the volume is still locked.
+        locked_volume = types.SimpleNamespace(is_locked=True)
+        self._StubResolver("OpenFileSystem", lambda _path_spec: None)
+        self._StubResolver("OpenFileObject", lambda _path_spec: locked_volume)
+        is_unlocked = self._source_scanner.Unlock(
+            scan_context, path_spec, "encrypted_root_plist", "/plist"
+        )
+
+        self.assertFalse(is_unlocked)
+        self.assertTrue(scan_context.IsLockedScanNode(path_spec))
+        self.assertEqual(
+            key_chain.GetCredential(path_spec, "encrypted_root_plist"), "/plist"
+        )
+
+    def testPartitionTableHasPartitionsOfOtherType(self):
+        """Tests _PartitionTableHasPartitions on a type without partition objects."""
+        sub_file_entry = types.SimpleNamespace(IsAllocated=lambda: True)
+        file_entry = types.SimpleNamespace(
+            IsDirectory=lambda: True, sub_file_entries=[sub_file_entry]
+        )
+        self._StubResolver("OpenFileEntry", lambda _path_spec: file_entry)
+
+        result = self._source_scanner._PartitionTableHasPartitions(
+            definitions.TYPE_INDICATOR_TSK_PARTITION,
+            fake_path_spec.FakePathSpec(location="/"),
+        )
+
+        self.assertTrue(result)
+
 
 if __name__ == "__main__":
     unittest.main()

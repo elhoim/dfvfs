@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the operating system file-like object implementation."""
 
+import io
 import os
 import shutil
 import stat
@@ -684,6 +685,20 @@ class OSFileTest(shared_test_lib.BaseTestCase):
             file_object._file_object.raw.tell(), os_file_io.OSFile._READ_BUFFER_SIZE
         )
         self.assertEqual(os_file_io.OSFile._READ_BUFFER_SIZE, 4096)
+
+    def testReadOfShortDevice(self):
+        """Tests a chunked read of a device with less data than its size."""
+        test_file = os_file_io.OSFile(self._resolver_context, self._path_spec1)
+        test_file.Open()
+        test_file._file_object.close()
+
+        test_file._is_open = True
+        test_file._is_device = True
+        test_file._file_object = io.BytesIO(b"abcdef")
+        test_file._size = 20
+        test_file._MAXIMUM_READ_CHUNK_SIZE = 4
+
+        self.assertEqual(test_file.read(12), b"abcdef")
 
 
 if __name__ == "__main__":

@@ -83,6 +83,30 @@ class LUKSDEHelperTest(shared_test_lib.BaseTestCase):
             )
         )
 
+    def testLUKSDERejectedPassword(self):
+        """Tests a password that the LUKSDE volume rejects."""
+
+        class _RejectingLUKSDEVolume(_FakeLUKSDEVolume):
+            """LUKSDE volume that rejects every password."""
+
+            def set_password(self, password):
+                """Rejects the password."""
+                raise ValueError("rejected password")
+
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_LUKSDE,
+            parent=fake_path_spec.FakePathSpec(location="/luks"),
+        )
+        key_chain = keychain.KeyChain()
+        key_chain.SetCredential(path_spec, "password", "wrong")
+
+        volume = _RejectingLUKSDEVolume()
+        with self.assertRaisesRegex(OSError, "rejected password"):
+            luksde_helper.LUKSDEOpenVolume(volume, path_spec, object(), key_chain)
+        self.assertIsNone(volume.opened_file_object)
+
+        self.assertFalse(luksde_helper.LUKSDEUnlockVolume(volume, path_spec, key_chain))
+
 
 if __name__ == "__main__":
     unittest.main()

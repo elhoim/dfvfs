@@ -5,10 +5,13 @@ import os
 import unittest
 
 from dfvfs.file_io import apm_file_io
+from dfvfs.file_io import fake_file_io
 from dfvfs.file_io import hfs_file_io
 from dfvfs.lib import definitions
 from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
+from dfvfs.path import fake_path_spec
+from dfvfs.resolver import resolver
 
 from tests.file_io import test_lib
 
@@ -155,6 +158,35 @@ class APMImageFileTest(test_lib.HFSImageFileTestCase):
                 apm_file.read(1)
         finally:
             apm_file.close()
+
+    def testPartitionBeyondEndOfParent(self):
+        """Tests that a partition is limited to the size of the parent."""
+        path_spec = self._apm_path_spec
+        # The file system cache holds weak references, keep one during the test.
+        file_system = resolver.Resolver.OpenFileSystem(
+            path_spec, resolver_context=self._resolver_context
+        )
+        # A parent that ends 100 bytes after the start of the partition.
+        parent_file_object = fake_file_io.FakeFile(
+            self._resolver_context,
+            fake_path_spec.FakePathSpec(location="/parent"),
+            b"\x00" * (32768 + 100),
+        )
+        parent_file_object.Open()
+
+        original_function = resolver.Resolver.__dict__["OpenFileObject"]
+        resolver.Resolver.OpenFileObject = classmethod(
+            lambda _cls, _path_spec, resolver_context=None: parent_file_object
+        )
+        try:
+            file_object = apm_file_io.APMFile(self._resolver_context, path_spec)
+            file_object.Open()
+        finally:
+            resolver.Resolver.OpenFileObject = original_function
+
+        self.assertEqual(file_system.GetAPMVolume().number_of_partitions, 2)
+        self.assertEqual(file_object.get_size(), 100)
+        self.assertEqual(file_object.read(), b"\x00" * 100)
 
 
 if __name__ == "__main__":

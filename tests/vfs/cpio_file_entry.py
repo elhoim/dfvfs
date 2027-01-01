@@ -500,6 +500,97 @@ class CPIOFileEntryTest(shared_test_lib.BaseTestCase):
         self.assertIsNotNone(linked)
         self.assertEqual(linked.name, "target")
 
+    def _NewPathSpec(self, location):
+        """Creates a path specification of a location.
+
+        Args:
+          location (str): location.
+
+        Returns:
+          CPIOPathSpec: path specification.
+        """
+        return path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_CPIO,
+            location=location,
+            parent=self._os_path_spec,
+        )
+
+    def testGetSubFileEntryByName(self):
+        """Tests the GetSubFileEntryByName function."""
+        root_file_entry = self._file_system.GetRootFileEntry()
+
+        file_entry = root_file_entry.GetSubFileEntryByName("syslog")
+        self.assertEqual(file_entry.name, "syslog")
+
+        self.assertIsNone(root_file_entry.GetSubFileEntryByName("SYSLOG"))
+        sub_file_entry = root_file_entry.GetSubFileEntryByName(
+            "SYSLOG", case_sensitive=False
+        )
+        self.assertEqual(sub_file_entry.name, "syslog")
+
+        # A file has no sub file entries.
+        self.assertIsNone(file_entry.GetSubFileEntryByName("syslog"))
+
+    def testGetParentFileEntryWithoutParentDirectory(self):
+        """Tests GetParentFileEntry on a non-root entry without a parent."""
+        file_entry = cpio_file_entry.CPIOFileEntry(
+            self._resolver_context,
+            self._file_system,
+            self._NewPathSpec("/"),
+            is_virtual=True,
+        )
+        self.assertIsNone(file_entry.GetParentFileEntry())
+
+    def testProperties(self):
+        """Tests the link and name without an archive file entry."""
+        path_spec = self._NewPathSpec("/syslog")
+        file_entry = cpio_file_entry.CPIOFileEntry(
+            self._resolver_context, self._file_system, path_spec, is_virtual=True
+        )
+        self.assertEqual(file_entry._GetLink(), "")
+
+        path_spec = self._NewPathSpec("/syslog")
+        path_spec.location = None
+        file_entry = cpio_file_entry.CPIOFileEntry(
+            self._resolver_context, self._file_system, path_spec, is_virtual=True
+        )
+        self.assertEqual(file_entry.name, "")
+
+        cpio_archive_file_entry = types.SimpleNamespace(path="/directory/file")
+        file_entry = cpio_file_entry.CPIOFileEntry(
+            self._resolver_context,
+            self._file_system,
+            path_spec,
+            cpio_archive_file_entry=cpio_archive_file_entry,
+        )
+        self.assertEqual(file_entry.name, "file")
+
+    def testGetLinkedFileEntryWithoutTarget(self):
+        """Tests GetLinkedFileEntry on links that cannot be resolved."""
+        # A symbolic link of which the target is empty.
+        cpio_archive_file_entry = types.SimpleNamespace(
+            data_offset=0, data_size=0, mode=stat.S_IFLNK
+        )
+        file_entry = cpio_file_entry.CPIOFileEntry(
+            self._resolver_context,
+            self._file_system,
+            self._NewPathSpec("/link"),
+            cpio_archive_file_entry=cpio_archive_file_entry,
+        )
+        self.assertIsNone(file_entry.GetLinkedFileEntry())
+
+        # A relative link of which the location is unknown.
+        path_spec = self._NewPathSpec("/link")
+        path_spec.location = None
+        file_entry = cpio_file_entry.CPIOFileEntry(
+            self._resolver_context,
+            self._file_system,
+            path_spec,
+            cpio_archive_file_entry=cpio_archive_file_entry,
+        )
+        file_entry._link = "target"
+        self.assertIsNone(file_entry.GetLinkedFileEntry())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 from dfvfs.vfs import apfs_container_file_system
@@ -13,6 +14,8 @@ from tests import test_lib as shared_test_lib
 
 class APFSContainerFileSystemTest(shared_test_lib.BaseTestCase):
     """APFS container file system tests."""
+
+    # pylint: disable=protected-access
 
     def setUp(self):
         """Sets up the needed objects used throughout the test."""
@@ -322,6 +325,42 @@ class APFSContainerFileSystemTest(shared_test_lib.BaseTestCase):
 
         volume_index = file_system.GetVolumeIndexByPathSpec(path_spec)
         self.assertIsNone(volume_index)
+
+    def testOpenWithoutParent(self):
+        """Tests the Open function on a path specification without parent."""
+        fake_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_FAKE, location="/"
+        )
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_APFS_CONTAINER,
+            location="/",
+            parent=fake_path_spec,
+        )
+        path_spec.parent = None
+
+        file_system = apfs_container_file_system.APFSContainerFileSystem(
+            context.Context(), path_spec
+        )
+        with self.assertRaisesRegex(errors.PathSpecError, "without parent"):
+            file_system.Open()
+
+        self.assertFalse(file_system._is_open)
+
+    def testLookupWithInvalidVolumeIndex(self):
+        """Tests lookups of a path specification with an invalid volume_index."""
+        file_system = apfs_container_file_system.APFSContainerFileSystem(
+            self._resolver_context, self._apfs_container_path_spec
+        )
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_APFS_CONTAINER,
+            location="/",
+            parent=self._apfs_container_path_spec.parent,
+        )
+        path_spec.volume_index = -1
+
+        # The invalid index is not replaced by the virtual root location.
+        self.assertFalse(file_system.FileEntryExistsByPathSpec(path_spec))
+        self.assertIsNone(file_system.GetFileEntryByPathSpec(path_spec))
 
 
 if __name__ == "__main__":

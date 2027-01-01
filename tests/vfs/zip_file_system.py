@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Tests for the file system implementation using the zipfile."""
 
+import io
 import types
 import unittest
+import zipfile
 
+from dfvfs.file_io import fake_file_io
 from dfvfs.lib import definitions
 from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
+from dfvfs.path import fake_path_spec
 from dfvfs.resolver import context
+from dfvfs.resolver import resolver
 from dfvfs.vfs import zip_file_system
 
 from tests import test_lib as shared_test_lib
@@ -298,6 +303,81 @@ class ZIPFileSystemTest(shared_test_lib.BaseTestCase):
                     parent=self._os_path_spec,
                 )
             )
+        )
+
+    def testOpenWithEmptyName(self):
+        """Tests that an archive member without a name is not indexed."""
+        zip_data = io.BytesIO()
+        with zipfile.ZipFile(zip_data, "w") as zip_file:
+            zip_file.writestr(zipfile.ZipInfo(""), b"data")
+            zip_file.writestr("file", b"data")
+
+        resolver_context = context.Context()
+        parent_path_spec = fake_path_spec.FakePathSpec(location="/archive.zip")
+        fake_file_object = fake_file_io.FakeFile(
+            resolver_context, parent_path_spec, zip_data.getvalue()
+        )
+        fake_file_object.Open()
+
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_ZIP, location="/", parent=parent_path_spec
+        )
+        file_system = zip_file_system.ZipFileSystem(resolver_context, path_spec)
+
+        original_function = resolver.Resolver.__dict__["OpenFileObject"]
+        resolver.Resolver.OpenFileObject = classmethod(
+            lambda _cls, _path_spec, resolver_context=None: fake_file_object
+        )
+        try:
+            file_system.Open()
+        finally:
+            resolver.Resolver.OpenFileObject = original_function
+
+        self.assertEqual(file_system.GetDirectoryEntries("/"), ["/file"])
+
+    def testOpenWithMemberNamesInBytes(self):
+        """Tests member names that are provided as bytes instead of str.
+
+        The zipfile module of Python provides str, hence a stand-in is used.
+        """
+
+        def _NewZipInfo(filename):
+            """Creates a stand-in for a ZipInfo."""
+            return types.SimpleNamespace(
+                external_attr=0, filename=filename, is_dir=lambda: False
+            )
+
+        zip_infos = [_NewZipInfo(b"file"), _NewZipInfo(b"\xff"), _NewZipInfo("text")]
+        stand_in_zipfile = types.SimpleNamespace(
+            BadZipFile=zipfile.BadZipFile,
+            ZipFile=lambda _file_object, _mode: types.SimpleNamespace(
+                close=lambda: None, infolist=lambda: zip_infos
+            ),
+        )
+        resolver_context = context.Context()
+        parent_path_spec = fake_path_spec.FakePathSpec(location="/archive.zip")
+        file_object = fake_file_io.FakeFile(resolver_context, parent_path_spec, b"")
+        file_object.Open()
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_ZIP, location="/", parent=parent_path_spec
+        )
+        file_system = zip_file_system.ZipFileSystem(resolver_context, path_spec)
+
+        original_open_file_object = resolver.Resolver.__dict__["OpenFileObject"]
+        original_zipfile = zip_file_system.zipfile
+        resolver.Resolver.OpenFileObject = classmethod(
+            lambda _cls, _path_spec, resolver_context=None: file_object
+        )
+        zip_file_system.zipfile = stand_in_zipfile
+        try:
+            file_system.Open()
+        finally:
+            resolver.Resolver.OpenFileObject = original_open_file_object
+            zip_file_system.zipfile = original_zipfile
+
+        # The name that cannot be decoded is ignored.
+        self.assertEqual(
+            sorted(file_system.GetDirectoryEntries("/")), ["/file", "/text"]
         )
 
 

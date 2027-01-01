@@ -113,6 +113,29 @@ class BZIP2CompressedStreamTest(test_lib.SyslogTestCase):
         self.assertEqual(lazy_stream.read(32), first_chunk + second_chunk)
         lazy_stream.close()
 
+    def testTransformStateEdgeCases(self):
+        """Tests the transform functions without compressed data."""
+        file_object = compressed_stream_io.CompressedStream(
+            self._resolver_context, self._compressed_stream_path_spec
+        )
+        self.assertFalse(file_object._HasBufferedTransformData())
+
+        file_object.Open()
+        file_object.read(1)
+
+        # There is nothing to finalize.
+        self.assertEqual(file_object._TransformData(b"", finalize=True), (b"", b""))
+
+        # Only padding is left after an XZ stream.
+        file_object._strip_xz_padding = True
+        result = file_object._TransformData(b"\x00\x00\x00\x00")
+        self.assertEqual(result, (b"", b""))
+        self.assertTrue(file_object._strip_xz_padding)
+
+        file_object._compression_method = "bogus"
+        with self.assertRaisesRegex(OSError, "Unsupported compression method"):
+            file_object._GetTransformer()
+
 
 class BZIP2MultiStreamCompressedStreamTest(test_lib.SyslogTestCase):
     """The unit test for a BZIP2 compressed stream with multiple streams."""

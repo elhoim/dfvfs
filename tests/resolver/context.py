@@ -2,11 +2,14 @@
 """Tests for the resolver context object."""
 
 import platform
+import types
 import unittest
 
+from dfvfs.credentials import keychain
 from dfvfs.file_io import fake_file_io
 from dfvfs.lib import definitions
 from dfvfs.lib import errors
+from dfvfs.path import bde_path_spec
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.path import fake_path_spec
 from dfvfs.resolver import context
@@ -651,6 +654,109 @@ class ContextTest(shared_test_lib.BaseTestCase):
         cyclic_spec.parent = cyclic_spec
         with self.assertRaises(ValueError):
             resolver_context.GetFileObject(cyclic_spec)
+
+    def testInvalidateMountPointCache(self):
+        """Tests that entries of an unresolved mount point are removed."""
+        resolver_context = context.Context()
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_EXT,
+            location="/file",
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_MOUNT, identifier="later"
+            ),
+        )
+        file_object = fake_file_io.FakeFile(
+            resolver_context, fake_path_spec.FakePathSpec(location="/file"), b""
+        )
+        file_system = fake_file_system.FakeFileSystem(
+            resolver_context, fake_path_spec.FakePathSpec(location="/")
+        )
+        resolver_context.CacheFileObject(path_spec, file_object)
+        resolver_context.CacheFileSystem(path_spec, file_system)
+
+        resolver_context.RegisterMountPoint(
+            "later", fake_path_spec.FakePathSpec(location="/")
+        )
+
+        self.assertEqual(len(resolver_context._file_object_cache), 0)
+        self.assertEqual(len(resolver_context._file_system_cache), 0)
+
+    def testCacheIdentifierWithNonStringCredential(self):
+        """Tests the cache identifier with a credential that is not a string."""
+
+        class _TestContext(context.Context):
+            """Context with its own default key chain."""
+
+            _DEFAULT_KEY_CHAIN = keychain.KeyChain()
+
+        path_spec = bde_path_spec.BDEPathSpec(
+            parent=fake_path_spec.FakePathSpec(location="/bde")
+        )
+        resolver_context = _TestContext()
+
+        identifiers = []
+        for value in (1, 2, 1):
+            _TestContext._DEFAULT_KEY_CHAIN.SetCredential(path_spec, "password", value)
+            identifiers.append(
+                resolver_context._GetFileObjectCacheIdentifier(path_spec)
+            )
+
+        self.assertEqual(identifiers[0], identifiers[2])
+        self.assertNotEqual(identifiers[0], identifiers[1])
+
+    def testCacheIdentifierWithCircularParent(self):
+        """Tests the cache identifier of a path specification that is its parent."""
+        path_spec = fake_path_spec.FakePathSpec(location="/")
+        path_spec.parent = path_spec
+
+        with self.assertRaisesRegex(ValueError, "Circular"):
+            context.Context().GetFileObject(path_spec)
+
+    def testCacheIdentifierWithOtherParentObjects(self):
+        """Tests the cache identifier of parents without an own comparable key."""
+        resolver_context = context.Context()
+        parents = (
+            types.SimpleNamespace(
+                comparable="comparable", type_indicator="OTHER", parent=None
+            ),
+            types.SimpleNamespace(
+                GetComparableTuple=lambda: ("OTHER", "tuple"), type_indicator="OTHER"
+            ),
+        )
+        expected_base_identifiers = ("comparable", ("OTHER", "tuple"))
+
+        for parent, expected in zip(parents, expected_base_identifiers):
+            path_spec = fake_path_spec.FakePathSpec(location="/file")
+            path_spec.parent = parent
+
+            identifier = resolver_context._GetFileObjectCacheIdentifier(path_spec)
+
+            self.assertEqual(identifier[0], ("__base__", expected))
+            self.assertEqual(len(identifier), 2)
+
+    def testFileSystemCacheIdentifierWithKeramics(self):
+        """Tests the file system cache identifier of Keramics path specifications."""
+        resolver_context = context.Context()
+
+        identifiers = []
+        for location in (None, "/image.raw", "/other.raw"):
+            path_spec = types.SimpleNamespace(
+                location=location,
+                parent=None,
+                type_indicator=definitions.TYPE_INDICATOR_KERAMICS,
+            )
+            identifiers.append(
+                resolver_context._GetFileSystemCacheIdentifier(path_spec)
+            )
+
+        self.assertEqual(
+            identifiers,
+            [
+                (None, definitions.TYPE_INDICATOR_KERAMICS, (None,)),
+                (None, definitions.TYPE_INDICATOR_KERAMICS, ("/image.raw",)),
+                (None, definitions.TYPE_INDICATOR_KERAMICS, ("/other.raw",)),
+            ],
+        )
 
 
 if __name__ == "__main__":

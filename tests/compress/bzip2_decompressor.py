@@ -2,6 +2,7 @@
 """Tests for the bzip2 decompressor object."""
 
 import bz2
+import types
 import unittest
 
 from dfvfs.compression import bzip2_decompressor
@@ -12,6 +13,8 @@ from tests.compress import test_lib
 
 class BZIP2DecompressorTestCase(test_lib.DecompressorTestCase):
     """Tests for the bzip2 decompressor object."""
+
+    # pylint: disable=protected-access
 
     def testDecompress(self):
         """Tests the Decompress method."""
@@ -85,6 +88,25 @@ class BZIP2DecompressorTestCase(test_lib.DecompressorTestCase):
 
         with self.assertRaises(errors.BackEndError):
             decompressor.Decompress(bytes(compressed_data))
+
+    def testDecompressRetainedData(self):
+        """Tests that data retained by bz2 is returned up to the maximum length."""
+
+        def _NewDecompressor(parts):
+            """Creates a stand-in for a BZ2Decompressor that returns parts."""
+            remaining_parts = list(parts)
+            return types.SimpleNamespace(
+                decompress=lambda _data, max_length=-1: remaining_parts.pop(0),
+                eof=False,
+                unused_data=b"",
+            )
+
+        decompressor = bzip2_decompressor.BZIP2Decompressor()
+        decompressor._bz2_decompressor = _NewDecompressor([b"ab", b"cd", b""])
+
+        uncompressed_data, _ = decompressor.Decompress(b"data", max_length=10)
+
+        self.assertEqual(uncompressed_data, b"abcd")
 
 
 if __name__ == "__main__":

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Tests for the SleuthKit (TSK) volume system."""
 
+import types
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.volume import tsk_volume_system
 
@@ -287,6 +289,37 @@ class TSKVolumeSystemTestMBR(shared_test_lib.BaseTestCase):
         )()
         self.assertEqual(empty_vs.number_of_volumes, 0)
         self.assertEqual(empty_vs.bytes_per_sector, 4096)
+
+    def testPartsWithoutExtentsAndUndecodableDescription(self):
+        """Tests parts without an extent and a description that is not UTF-8."""
+        tsk_vs_part = types.SimpleNamespace(addr=1, desc=b"\xff", len=1, start=1)
+        file_entry = types.SimpleNamespace(GetTSKVsPart=lambda: tsk_vs_part, name="p1")
+        volume = tsk_volume_system.TSKVolume(file_entry, 512)
+
+        self.assertIsNone(volume.GetAttribute("description"))
+        self.assertEqual(volume.GetAttribute("address").value, 1)
+
+        volume_system = tsk_volume_system.TSKVolumeSystem()
+        with self.assertRaisesRegex(errors.VolumeSystemError, "not opened"):
+            volume_system.GetMetadataExtents()
+
+        incomplete_parts = [
+            types.SimpleNamespace(flags=0, len=1),
+            types.SimpleNamespace(flags=0, start=1),
+        ]
+        root_file_entry = types.SimpleNamespace(
+            sub_file_entries=[
+                types.SimpleNamespace(GetTSKVsPart=lambda part=part: part)
+                for part in incomplete_parts
+            ]
+        )
+        volume_system._file_system = types.SimpleNamespace(
+            GetRootFileEntry=lambda: root_file_entry,
+            GetTSKVolume=lambda: None,
+            _path_spec=types.SimpleNamespace(sector_size=512),
+        )
+        self.assertEqual(volume_system.number_of_sections, 0)
+        self.assertEqual(volume_system.number_of_volumes, 0)
 
 
 if __name__ == "__main__":

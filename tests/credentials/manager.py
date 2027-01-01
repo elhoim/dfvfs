@@ -61,6 +61,10 @@ class CredentialsManagerTest(shared_test_lib.BaseTestCase):
         credentials_object = manager.CredentialsManager.GetCredentials(test_path_spec)
         self.assertIsNone(credentials_object)
 
+    def testGetCredentialsWithoutPathSpec(self):
+        """Tests the GetCredentials function without a path specification."""
+        self.assertIsNone(manager.CredentialsManager.GetCredentials(None))
+
 
 if __name__ == "__main__":
     unittest.main()

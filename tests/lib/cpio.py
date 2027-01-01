@@ -531,6 +531,29 @@ class CPIOArchiveFileTest(shared_test_lib.BaseTestCase):
         self.assertEqual(foo_entry.data_size, 4)
         colliding_archive.Close()
 
+    def testReadFileEntriesWithInvalidSize(self):
+        """Tests that an entry without a size cannot make the read loop forever."""
+
+        class _EmptyEntryCPIOArchiveFile(cpio.CPIOArchiveFile):
+            """CPIO archive file of which the file entries have no size."""
+
+            def _ReadFileEntry(self, _file_object, _file_offset):
+                """Reads a file entry."""
+                file_entry = cpio.CPIOArchiveFileEntry()
+                file_entry.size = 0
+                return file_entry
+
+        with self.assertRaisesRegex(errors.FileFormatError, "file entry size"):
+            _EmptyEntryCPIOArchiveFile()._ReadFileEntries(_BytesFile(b""))
+
+    def testReadFileEntryWithTruncatedPath(self):
+        """Tests that a path that is cut off is rejected."""
+        values = [1, 0o100644, 0, 0, 1, 0, 0, 0, 0, 0, 0, 10, 0]
+        header = b"070701" + b"".join(f"{value:08x}".encode() for value in values)
+
+        with self.assertRaisesRegex(errors.FileFormatError, "path data"):
+            cpio.CPIOArchiveFile().Open(_BytesFile(header + b"abc"))
+
 
 if __name__ == "__main__":
     unittest.main()

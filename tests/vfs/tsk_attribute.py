@@ -164,6 +164,24 @@ class TSKExtendedAttributeTest(shared_test_lib.BaseTestCase):
         finally:
             test_attribute._tsk_file = original_tsk_file
 
+    def testReadWithShortData(self):
+        """Tests a chunked read of an attribute with less data than its size."""
+
+        def _ReadRandom(offset, size, _attribute_type, _identifier):
+            """Reads from 6 bytes of data."""
+            return b"abcdef"[offset : offset + size]
+
+        test_attribute = tsk_attribute.TSKExtendedAttribute(
+            types.SimpleNamespace(read_random=_ReadRandom),
+            types.SimpleNamespace(
+                info=types.SimpleNamespace(id=1, size=20, type=1, name=b"user.test")
+            ),
+        )
+        test_attribute._MAXIMUM_READ_CHUNK_SIZE = 4
+
+        self.assertEqual(test_attribute.read(), b"abcdef")
+        self.assertEqual(test_attribute.get_offset(), 6)
+
 
 class TSKNTFSAttributeTestCase(shared_test_lib.BaseTestCase):
     """Shared functionality for testing TSK NTFS attributes."""

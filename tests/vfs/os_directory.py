@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for the operating system directory implementation."""
 
+import os
+import types
 import unittest
 
 from dfvfs.lib import definitions
@@ -89,6 +91,73 @@ class OSDirectoryTest(shared_test_lib.BaseTestCase):
         )
         self.assertIsNotNone(ci_match)
         self.assertTrue(ci_match[1].endswith("file1.txt"))
+
+    def testScandirPermissionError(self):
+        """Tests that a denied directory listing raises AccessError."""
+
+        def _Scandir(_location):
+            """Raises PermissionError."""
+            raise PermissionError("denied")
+
+        directory = os_directory.OSDirectory(self._file_system, self._os_path_spec)
+
+        original_os = os_directory.os
+        os_directory.os = types.SimpleNamespace(scandir=_Scandir)
+        try:
+            with self.assertRaisesRegex(errors.AccessError, "denied"):
+                list(directory.entries)
+            with self.assertRaisesRegex(errors.AccessError, "denied"):
+                directory.GetEntryWithLocationByName("file")
+
+            # Without a location nothing is listed, such as the working directory.
+            path_spec = path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_OS, location=self._os_path_spec.location
+            )
+            path_spec.location = None
+            directory = os_directory.OSDirectory(self._file_system, path_spec)
+            self.assertIsNone(directory.GetEntryWithLocationByName("file"))
+            self.assertEqual(list(directory.entries), [])
+        finally:
+            os_directory.os = original_os
+
+    def testGetEntryWithLocationByNameFailures(self):
+        """Tests GetEntryWithLocationByName on a directory that cannot be listed."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS,
+            location=os.path.join(self._os_path_spec.location, "bogus"),
+        )
+        directory = os_directory.OSDirectory(self._file_system, path_spec)
+        with self.assertRaises(errors.BackEndError):
+            directory.GetEntryWithLocationByName("file")
+
+    def testGetEntryWithLocationByNameOnMount(self):
+        """Tests GetEntryWithLocationByName on a mounted directory."""
+        self._resolver_context.RegisterMountPoint("test_mount", self._os_path_spec)
+        try:
+            file_system = os_file_system.OSFileSystem(
+                self._resolver_context, self._os_path_spec
+            )
+            mount_path_spec = path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_MOUNT, identifier="test_mount"
+            )
+            path_spec = path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_OS,
+                location=file_system.PATH_SEPARATOR,
+                parent=mount_path_spec,
+            )
+            directory = os_directory.OSDirectory(file_system, path_spec)
+
+            child_path_spec, host_location = directory.GetEntryWithLocationByName(
+                "file1.txt"
+            )
+
+            self.assertEqual(
+                child_path_spec.location, file_system.JoinPath(["file1.txt"])
+            )
+            self.assertEqual(child_path_spec.parent, mount_path_spec)
+            self.assertTrue(host_location.endswith("file1.txt"))
+        finally:
+            self._resolver_context.DeregisterMountPoint("test_mount")
 
 
 if __name__ == "__main__":

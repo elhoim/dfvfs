@@ -480,5 +480,122 @@ class KeramicsFileEntryTestWithEXT2(shared_test_lib.BaseTestCase):
             self.assertIsNone(link_missing.GetLinkedFileEntry())
 
 
+@unittest.skipIf(pykeramics_vfs is None, "requires pykeramics")
+class KeramicsFileEntryWithFakeEntryTest(shared_test_lib.BaseTestCase):
+    """Tests the Keramics file entry with a fake pykeramics file entry."""
+
+    # pylint: disable=protected-access
+
+    def _CreateFileEntry(
+        self, file_type, location=None, is_root=False, file_system=None, **kwargs
+    ):
+        """Creates a file entry of a fake pykeramics file entry.
+
+        Args:
+          file_type (object): pykeramics file type.
+          location (Optional[object]): location of the path specification.
+          is_root (Optional[bool]): True if the file entry is the root.
+          file_system (Optional[object]): file system.
+          kwargs (dict): attributes of the fake pykeramics file entry.
+
+        Returns:
+          KeramicsFileEntry: file entry.
+        """
+        pykeramics_file_entry = types.SimpleNamespace(
+            file_type=file_type, name=None, **kwargs
+        )
+        path_spec = types.SimpleNamespace(location=location)
+        return keramics_file_entry.KeramicsFileEntry(
+            context.Context(),
+            file_system,
+            path_spec,
+            is_root=is_root,
+            pykeramics_file_entry=pykeramics_file_entry,
+        )
+
+    def testFile(self):
+        """Tests the properties of a file."""
+        file_entry = self._CreateFileEntry(
+            pykeramics_vfs.VfsFileType.FILE,
+            get_number_of_sub_file_entries=lambda: 3,
+            size=5,
+            symbolic_link_target=None,
+        )
+
+        self.assertIsNone(file_entry._GetDirectory())
+        self.assertEqual(file_entry.number_of_sub_file_entries, 0)
+        self.assertEqual(file_entry.size, 5)
+        self.assertEqual(file_entry._GetLink(), "")
+        self.assertIsNone(file_entry.GetLinkedFileEntry())
+        self.assertIsNone(file_entry.GetParentFileEntry())
+
+    def testRootDirectory(self):
+        """Tests a root directory without a function to get the number of entries."""
+        file_entry = self._CreateFileEntry(
+            pykeramics_vfs.VfsFileType.DIRECTORY, is_root=True
+        )
+        self.assertEqual(file_entry.number_of_sub_file_entries, 0)
+
+        # The path of the location is not asked for its parent.
+        file_entry.path_spec.location = types.SimpleNamespace(
+            path=types.SimpleNamespace(is_root=lambda: False)
+        )
+        self.assertIsNone(file_entry.GetParentFileEntry())
+
+    def testSymbolicLink(self):
+        """Tests the link functions of a symbolic link."""
+        link_target = types.SimpleNamespace(
+            is_relative=lambda: False, is_root=lambda: False
+        )
+        link_target_path_specs = []
+
+        def _GetKeramicsFileEntryByPathSpec(path_spec):
+            """Records the path specification and finds no file entry."""
+            link_target_path_specs.append(path_spec)
+
+        def _RaiseRuntimeError(*_args):
+            """Raises a RuntimeError."""
+            raise RuntimeError("invalid path")
+
+        location = types.SimpleNamespace(
+            new_with_parent=lambda path: f"location of {path.is_relative()!s}",
+            path=types.SimpleNamespace(is_root=lambda: False),
+        )
+        file_system = types.SimpleNamespace(
+            GetKeramicsFileEntryByPathSpec=_GetKeramicsFileEntryByPathSpec
+        )
+        file_entry = self._CreateFileEntry(
+            pykeramics_vfs.VfsFileType.SYMBOLIC_LINK,
+            location=location,
+            file_system=file_system,
+            symbolic_link_target=link_target,
+        )
+
+        # An absolute link target is used as is.
+        self.assertIsNone(file_entry.GetLinkedFileEntry())
+        self.assertEqual(len(link_target_path_specs), 1)
+        self.assertEqual(link_target_path_specs[0].location, "location of False")
+
+        location.new_with_parent = _RaiseRuntimeError
+        self.assertIsNone(file_entry.GetLinkedFileEntry())
+        self.assertEqual(len(link_target_path_specs), 1)
+
+        location.path.new_with_parent_directory = _RaiseRuntimeError
+        self.assertIsNone(file_entry.GetParentFileEntry())
+
+        # The root directory of the location has no parent, which is determined
+        # without asking for one.
+        parent_requests = []
+        location.path.is_root = lambda: True
+        location.path.new_with_parent_directory = lambda: parent_requests.append(1)
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(parent_requests, [])
+
+        # Without a location the link cannot be followed.
+        file_entry.path_spec.location = None
+        self.assertIsNone(file_entry.GetLinkedFileEntry())
+        self.assertEqual(file_entry.link, str(link_target))
+
+
 if __name__ == "__main__":
     unittest.main()

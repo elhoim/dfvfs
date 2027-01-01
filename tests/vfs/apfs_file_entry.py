@@ -450,6 +450,103 @@ class APFSFileEntryTest(shared_test_lib.BaseTestCase):
         data_stream = file_entry.GetDataStream(data_stream_name)
         self.assertIsNotNone(data_stream)
 
+    def _NewFileEntryWithoutLocation(self, is_root=False, **kwargs):
+        """Creates a file entry of a fake file entry without a location.
+
+        Args:
+          is_root (Optional[bool]): True if the file entry is the root file entry.
+          kwargs (dict): attributes of the fake pyfsapfs file entry.
+
+        Returns:
+          APFSFileEntry: file entry of a file system with a test volume.
+        """
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_APFS,
+            identifier=16,
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_FAKE, location="/"
+            ),
+        )
+        file_system = apfs_file_system.APFSFileSystem(self._resolver_context, path_spec)
+        file_system._fsapfs_volume = shared_test_lib.TestVolume()
+        kwargs.setdefault("name", "file")
+        fsapfs_file_entry = types.SimpleNamespace(**kwargs)
+        return apfs_file_entry.APFSFileEntry(
+            self._resolver_context,
+            file_system,
+            path_spec,
+            fsapfs_file_entry=fsapfs_file_entry,
+            is_root=is_root,
+        )
+
+    def testGetParentFileEntryOfRoot(self):
+        """Tests the GetParentFileEntry function on the root file entry."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            is_root=True,
+            file_mode=0o120777,
+            symbolic_link_target="target",
+            parent_identifier=None,
+        )
+        # Without the check for the root file entry "/" would be looked up.
+        file_entry.path_spec.location = "/file"
+
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(file_entry._file_system._fsapfs_volume.calls, [])
+
+    def testGetParentFileEntryWithoutLocation(self):
+        """Tests the GetParentFileEntry function without a location."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            file_mode=0o120777, symbolic_link_target="target", parent_identifier=None
+        )
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(file_entry._file_system._fsapfs_volume.calls, [])
+
+    def testGetLinkedFileEntryWithUnresolvableLink(self):
+        """Tests GetLinkedFileEntry on a relative link without a location."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            file_mode=0o120777, symbolic_link_target="target", parent_identifier=None
+        )
+        self.assertEqual(file_entry.link, "target")
+        self.assertIsNone(file_entry.GetLinkedFileEntry())
+        self.assertEqual(file_entry._file_system._fsapfs_volume.calls, [])
+
+    def testGetExtentsOfSymbolicLink(self):
+        """Tests the GetExtents function on a symbolic link."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            file_mode=0o120777,
+            get_extent=lambda _index: (4096, 512, 0),
+            number_of_extents=1,
+            symbolic_link_target="target",
+        )
+        extents = file_entry.GetExtents()
+
+        self.assertEqual(len(extents), 1)
+        self.assertEqual(extents[0].extent_type, definitions.EXTENT_TYPE_SYMBOLIC_LINK)
+        self.assertEqual((extents[0].offset, extents[0].size), (4096, 512))
+
+    def testGetParentFileEntryByParentIdentifier(self):
+        """Tests GetParentFileEntry using the parent identifier."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            file_mode=0o100644, parent_identifier=42
+        )
+        test_volume = file_entry._file_system._fsapfs_volume
+
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(test_volume.calls, [("identifier", 42)])
+
+    def testGetParentFileEntryInRootDirectory(self):
+        """Tests GetParentFileEntry of a file entry in the root directory."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_APFS,
+            location="/passwords.txt",
+            parent=self._apfs_container_path_spec,
+        )
+        file_entry = self._file_system.GetFileEntryByPathSpec(path_spec)
+
+        parent_file_entry = file_entry.GetParentFileEntry()
+
+        self.assertEqual(parent_file_entry.path_spec.location, "/")
+
 
 class APFSFileEntryTestEncrypted(shared_test_lib.BaseTestCase):
     """Tests the APFS file entry on an encrypted file system."""

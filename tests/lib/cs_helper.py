@@ -253,6 +253,58 @@ class CSHelperTest(shared_test_lib.BaseTestCase):
             )
         )
 
+    def testCSRejectedCredentials(self):
+        """Tests credentials that the Core Storage volume rejects."""
+
+        class _RejectingVolume(TestFVDEVolume):
+            """Volume and logical volume that reject every credential."""
+
+            # pylint: disable=invalid-name
+
+            def is_locked(self):
+                """Determines if the volume is locked."""
+                return True
+
+            def read_encrypted_root_plist(self, path):
+                """Rejects the EncryptedRoot.plist.wipekey file."""
+                raise ValueError("rejected plist")
+
+            def set_password(self, password):
+                """Rejects the password."""
+                self.calls.append(("set_password", password))
+                raise ValueError("rejected password")
+
+            def set_recovery_password(self, recovery_password):
+                """Rejects the recovery password."""
+                self.calls.append(("set_recovery_password", recovery_password))
+                raise ValueError("rejected recovery password")
+
+        path_spec = cs_path_spec.CSPathSpec(
+            parent=fake_path_spec.FakePathSpec(location="/")
+        )
+        key_chain = keychain.KeyChain()
+        key_chain.SetCredential(path_spec, "encrypted_root_plist", "plist")
+
+        volume = _RejectingVolume()
+        with self.assertRaisesRegex(OSError, "rejected plist"):
+            cs_helper.CSOpenVolume(volume, path_spec, object(), key_chain)
+        self.assertEqual(volume.calls, [])
+
+        test_cases = (
+            ("password", "wrong", [("set_password", "wrong")]),
+            ("recovery_password", "wrong", [("set_recovery_password", "wrong")]),
+            # A value with a NUL character is not passed to the volume.
+            ("recovery_password", "bad\x00value", []),
+        )
+        for name, value, expected_calls in test_cases:
+            key_chain = keychain.KeyChain()
+            key_chain.SetCredential(path_spec, name, value)
+
+            volume = _RejectingVolume()
+            is_unlocked = cs_helper.CSUnlockLogicalVolume(volume, path_spec, key_chain)
+            self.assertFalse(is_unlocked, name)
+            self.assertEqual(volume.calls, expected_calls)
+
 
 if __name__ == "__main__":
     unittest.main()
