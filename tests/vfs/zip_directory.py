@@ -168,15 +168,15 @@ class ZIPDirectoryTest(shared_test_lib.BaseTestCase):
             ("/virtual/deep/", ["/virtual/deep/f.txt", "/virtual/deep/g.txt"]),
             ("/none", []),
         ):
-            path_spec = path_spec_factory.Factory.NewPathSpec(
-                definitions.TYPE_INDICATOR_ZIP,
-                location=location,
-                parent=parent_path_spec,
-            )
-            directory = zip_directory.ZIPDirectory(file_system, path_spec)
-            locations = [entry.location for entry in directory.entries]
-
             with self.subTest(location=location):
+                path_spec = path_spec_factory.Factory.NewPathSpec(
+                    definitions.TYPE_INDICATOR_ZIP,
+                    location=location,
+                    parent=parent_path_spec,
+                )
+                directory = zip_directory.ZIPDirectory(file_system, path_spec)
+                locations = [entry.location for entry in directory.entries]
+
                 self.assertEqual(locations, expected_locations)
 
 
