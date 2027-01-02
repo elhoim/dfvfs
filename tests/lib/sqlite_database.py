@@ -366,8 +366,12 @@ class SQLiteDatabaseFileTest(shared_test_lib.BaseTestCase):
         database_data = self._CreateDatabase(1)
         file_object = io.BytesIO(database_data)
 
-        database_object = sqlite_database.SQLiteDatabaseFile()
-        database_object._MAXIMUM_DATABASE_SIZE = len(database_data) - 1
+        class _SmallSQLiteDatabaseFile(sqlite_database.SQLiteDatabaseFile):
+            """Database file with a maximum size of less than the test database."""
+
+            _MAXIMUM_DATABASE_SIZE = len(database_data) - 1
+
+        database_object = _SmallSQLiteDatabaseFile()
 
         with self.assertRaisesRegex(OSError, "exceeds maximum"):
             database_object.Open(file_object)

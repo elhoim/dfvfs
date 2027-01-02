@@ -1112,6 +1112,13 @@ class OSFileEntryTest(shared_test_lib.BaseTestCase):
                 """Retrieves a directory."""
                 return None
 
+        class _UnexpectedDirectoryFileEntry(os_file_entry.OSFileEntry):
+            """File entry of which the directory should not be requested."""
+
+            def _GetDirectory(self):
+                """Raises an AssertionError."""
+                raise AssertionError("directory requested")
+
         file_entry = _NoDirectoryFileEntry(
             self._resolver_context, self._file_system, self._os_path_spec
         )
@@ -1123,8 +1130,10 @@ class OSFileEntryTest(shared_test_lib.BaseTestCase):
         )
         self.assertIsNotNone(file_entry.GetSubFileEntryByName("file1.txt"))
 
+        file_entry = _UnexpectedDirectoryFileEntry(
+            self._resolver_context, self._file_system, self._os_path_spec
+        )
         file_entry.entry_type = definitions.FILE_ENTRY_TYPE_FILE
-        file_entry._GetDirectory = lambda: self.fail("directory requested")
         self.assertIsNone(file_entry.GetSubFileEntryByName("file1.txt"))
 
     def testGetAttributesWithoutXattr(self):

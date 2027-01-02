@@ -56,6 +56,12 @@ class _FakeLibyalExtendedAttribute:
         self._stream.seek(offset, whence)
 
 
+class _SmallChunkExtendedAttribute(attribute.LibyalExtendedAttribute):
+    """Extended attribute that reads in chunks of 4 bytes."""
+
+    _MAXIMUM_READ_CHUNK_SIZE = 4
+
+
 class AttributeTest(shared_test_lib.BaseTestCase):
     """Tests the VFS attribute interface."""
 
@@ -136,8 +142,7 @@ class AttributeTest(shared_test_lib.BaseTestCase):
         """Tests a chunked read of an attribute with less data than its size."""
         native_attribute = _FakeLibyalExtendedAttribute("user.short", b"abcdef")
         native_attribute.get_size = lambda: 20
-        extended_attribute = attribute.LibyalExtendedAttribute(native_attribute)
-        extended_attribute._MAXIMUM_READ_CHUNK_SIZE = 4
+        extended_attribute = _SmallChunkExtendedAttribute(native_attribute)
 
         self.assertEqual(extended_attribute.read(), b"abcdef")
 
@@ -155,8 +160,7 @@ class AttributeTest(shared_test_lib.BaseTestCase):
 
         native_attribute.read_buffer = _FailRead
         native_attribute.seek_offset = _FailSeek
-        extended_attribute = attribute.LibyalExtendedAttribute(native_attribute)
-        extended_attribute._MAXIMUM_READ_CHUNK_SIZE = 4
+        extended_attribute = _SmallChunkExtendedAttribute(native_attribute)
 
         with self.assertRaisesRegex(OSError, "read failure"):
             extended_attribute.read(6)

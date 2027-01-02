@@ -171,13 +171,17 @@ class TSKExtendedAttributeTest(shared_test_lib.BaseTestCase):
             """Reads from 6 bytes of data."""
             return b"abcdef"[offset : offset + size]
 
-        test_attribute = tsk_attribute.TSKExtendedAttribute(
+        class _SmallChunkExtendedAttribute(tsk_attribute.TSKExtendedAttribute):
+            """Extended attribute that reads in chunks of 4 bytes."""
+
+            _MAXIMUM_READ_CHUNK_SIZE = 4
+
+        test_attribute = _SmallChunkExtendedAttribute(
             types.SimpleNamespace(read_random=_ReadRandom),
             types.SimpleNamespace(
                 info=types.SimpleNamespace(id=1, size=20, type=1, name=b"user.test")
             ),
         )
-        test_attribute._MAXIMUM_READ_CHUNK_SIZE = 4
 
         self.assertEqual(test_attribute.read(), b"abcdef")
         self.assertEqual(test_attribute.get_offset(), 6)

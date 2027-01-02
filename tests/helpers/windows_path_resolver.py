@@ -631,12 +631,17 @@ class WindowsPathResolverTest(shared_test_lib.BaseTestCase):
 
     def testGetSubFileEntryByNameWithUncacheableDirectories(self):
         """Tests _GetSubFileEntryByName with more directories than are cached."""
-        path_resolver = windows_path_resolver.WindowsPathResolver(
+
+        class _SmallCachePathResolver(windows_path_resolver.WindowsPathResolver):
+            """Path resolver that caches a single directory without entries."""
+
+            _MAXIMUM_CACHED_DIRECTORY_ENTRIES = 0
+            _MAXIMUM_NUMBER_OF_CACHED_DIRECTORIES = 1
+
+        path_resolver = _SmallCachePathResolver(
             self._os_file_system, self._os_path_spec
         )
         path_resolver._use_directory_cache = True
-        path_resolver._MAXIMUM_CACHED_DIRECTORY_ENTRIES = 0
-        path_resolver._MAXIMUM_NUMBER_OF_CACHED_DIRECTORIES = 1
 
         for location in ("/first", "/second"):
             directory = self._CreateDirectoryEntry(
@@ -667,8 +672,16 @@ class WindowsPathResolverTest(shared_test_lib.BaseTestCase):
         file_system.GetRootFileEntry = lambda: types.SimpleNamespace(
             path_spec=types.SimpleNamespace(comparable="/")
         )
+
+        class _SingleDirectoryPathResolver(windows_path_resolver.WindowsPathResolver):
+            """Path resolver that finds the same directory for every name."""
+
+            def _GetSubFileEntryByName(self, file_entry, name):
+                """Retrieves the directory."""
+                return directory
+
+        path_resolver = _SingleDirectoryPathResolver(file_system, self._raw_path_spec)
         path_resolver._use_directory_cache = False
-        path_resolver._GetSubFileEntryByName = lambda _entry, _name: directory
 
         self.assertIsNone(path_resolver.ResolvePath("C:\\directory\\.."))
 

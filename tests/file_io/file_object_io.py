@@ -36,7 +36,7 @@ class _PlainBytesFileObjectIO(file_object_io.FileObjectIO):
 class FileObjectIOTest(shared_test_lib.BaseTestCase):
     """Tests for FileObjectIO and FileIO base methods."""
 
-    # pylint: disable=invalid-name,protected-access
+    # pylint: disable=protected-access
 
     def testClosedAndOpenOperations(self):
         """Tests FileObjectIO methods before open, when missing, and with tell/seek
@@ -167,13 +167,17 @@ class FileObjectIOTest(shared_test_lib.BaseTestCase):
                 """Retrieves the size."""
                 return 20
 
+        class _SmallChunkFileObjectIO(_PlainBytesFileObjectIO):
+            """FileObjectIO that reads in chunks of 4 bytes."""
+
+            _MAXIMUM_READ_CHUNK_SIZE = 4
+
         resolver_context = context.Context()
         path_spec = fake_path_spec.FakePathSpec(location="/test")
-        test_file = _PlainBytesFileObjectIO(resolver_context, path_spec, b"abcdef")
+        test_file = _SmallChunkFileObjectIO(resolver_context, path_spec, b"abcdef")
         test_file.Open()
         test_file._file_object = _LargeSizeBytesIO(b"abcdef")
         test_file._size = 20
-        test_file._MAXIMUM_READ_CHUNK_SIZE = 4
 
         self.assertEqual(test_file.read(12), b"abcdef")
 

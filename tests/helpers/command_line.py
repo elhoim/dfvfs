@@ -1459,8 +1459,13 @@ class CLIVolumeScannerMediatorTest(shared_test_lib.BaseTestCase):
 
     def testParseVolumeIdentifiersStringExceedingMaximum(self):
         """Tests too many separate volume identifiers."""
-        mediator = command_line.CLIVolumeScannerMediator()
-        mediator._MAXIMUM_RANGE_SIZE = 2
+
+        class _SmallRangeMediator(command_line.CLIVolumeScannerMediator):
+            """Mediator that supports at most 2 volume identifiers."""
+
+            _MAXIMUM_RANGE_SIZE = 2
+
+        mediator = _SmallRangeMediator()
 
         # A repeated identifier does not count twice.
         self.assertEqual(mediator._ParseVolumeIdentifiersString("1,2,1"), ["v1", "v2"])

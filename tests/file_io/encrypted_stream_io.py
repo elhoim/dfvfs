@@ -2,6 +2,7 @@
 """Tests for the encrypted stream file-like object."""
 
 import os
+import types
 import unittest
 
 from dfvfs.file_io import encrypted_stream_io
@@ -440,8 +441,10 @@ class AESEncryptedStreamTest(test_lib.PaddedSyslogTestCase):
             def _GetTransformer(self):
                 """Retrieves a decrypter."""
                 decrypter = super()._GetTransformer()
-                decrypter.GetDecryptedSize = lambda _encrypted_size: None
-                return decrypter
+                return types.SimpleNamespace(
+                    Decrypt=decrypter.Decrypt,
+                    GetDecryptedSize=lambda _encrypted_size: None,
+                )
 
         file_object = _UnknownSizeEncryptedStream(
             self._resolver_context, self._encrypted_stream_path_spec

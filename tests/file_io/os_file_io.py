@@ -688,7 +688,13 @@ class OSFileTest(shared_test_lib.BaseTestCase):
 
     def testReadOfShortDevice(self):
         """Tests a chunked read of a device with less data than its size."""
-        test_file = os_file_io.OSFile(self._resolver_context, self._path_spec1)
+
+        class _SmallChunkOSFile(os_file_io.OSFile):
+            """File-like object that reads in chunks of 4 bytes."""
+
+            _MAXIMUM_READ_CHUNK_SIZE = 4
+
+        test_file = _SmallChunkOSFile(self._resolver_context, self._path_spec1)
         test_file.Open()
         test_file._file_object.close()
 
@@ -696,7 +702,6 @@ class OSFileTest(shared_test_lib.BaseTestCase):
         test_file._is_device = True
         test_file._file_object = io.BytesIO(b"abcdef")
         test_file._size = 20
-        test_file._MAXIMUM_READ_CHUNK_SIZE = 4
 
         self.assertEqual(test_file.read(12), b"abcdef")
 

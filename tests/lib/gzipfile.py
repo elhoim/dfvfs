@@ -821,15 +821,19 @@ class GzipCompressedStreamTest(shared_test_lib.BaseTestCase):
 
     def testReadDataRemovedAfterOpen(self):
         """Tests reading if the data is cut off after the stream was opened."""
+
+        class _UncachedGzipCompressedStream(gzipfile.GzipCompressedStream):
+            """Stream that does not cache the data when it is opened."""
+
+            _MAXIMUM_TOTAL_CACHE_SIZE = 0
+
         payload = b"0123456789" * 10
         compressed_data = gzip.compress(payload)
         file_object = io.BytesIO(compressed_data)
         file_object.get_offset = file_object.tell
         file_object.get_size = lambda: len(compressed_data)
 
-        gzip_stream = gzipfile.GzipCompressedStream()
-        # Prevent the data from being cached when the stream is opened.
-        gzip_stream._MAXIMUM_TOTAL_CACHE_SIZE = 0
+        gzip_stream = _UncachedGzipCompressedStream()
         gzip_stream.Open(file_object)
 
         file_object.truncate(10)

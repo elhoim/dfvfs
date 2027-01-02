@@ -177,19 +177,23 @@ class TSKFileTestExt2(test_lib.Ext2ImageFileTestCase):
             """Reads from 6 bytes of data."""
             return b"abcdef"[offset : offset + size]
 
+        class _SmallChunkTSKFile(tsk_file_io.TSKFile):
+            """File-like object that reads in chunks of 4 bytes."""
+
+            _MAXIMUM_READ_CHUNK_SIZE = 4
+
         path_spec = path_spec_factory.Factory.NewPathSpec(
             definitions.TYPE_INDICATOR_TSK,
             location="/passwords.txt",
             parent=self._raw_path_spec,
         )
-        file_object = tsk_file_io.TSKFile(self._resolver_context, path_spec)
+        file_object = _SmallChunkTSKFile(self._resolver_context, path_spec)
         file_object.Open()
         self.assertEqual(file_object.read(0), b"")
 
         original_tsk_file = file_object._tsk_file
         file_object._tsk_file = types.SimpleNamespace(read_random=_ReadRandom)
         file_object._size = 20
-        file_object._MAXIMUM_READ_CHUNK_SIZE = 4
         try:
             self.assertEqual(file_object.read(), b"abcdef")
             self.assertEqual(file_object.get_offset(), 6)
