@@ -117,6 +117,35 @@ class ZipFileTest(test_lib.SyslogTestCase):
         finally:
             file_object.close()
 
+    def testOpenWithInvalidLZMAPropertiesSize(self):
+        """Tests that a LZMA entry with an invalid properties size is rejected."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_path:
+            archive_path = os.path.join(temp_path, "lzma.zip")
+            with zipfile.ZipFile(
+                archive_path, "w", compression=zipfile.ZIP_LZMA
+            ) as zip_file:
+                zip_file.writestr("file", b"data")
+
+            with open(archive_path, "r+b") as file_object:
+                # The properties size follows the local file header, the name and
+                # the 2 bytes of the LZMA version.
+                file_object.seek(30 + len("file") + 2)
+                file_object.write(struct.pack("<H", 6))
+
+            path_spec = path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_ZIP,
+                location="/file",
+                parent=path_spec_factory.Factory.NewPathSpec(
+                    definitions.TYPE_INDICATOR_OS, location=archive_path
+                ),
+            )
+            resolver_context = context.Context()
+            file_object = zip_file_io.ZipFile(resolver_context, path_spec)
+            with self.assertRaisesRegex(OSError, "properties size"):
+                file_object.Open()
+
+            resolver_context.Empty()
+
 
 class ZipFileUnsupportedEntryTest(test_lib.SyslogTestCase):
     """Tests a zip extracted file-like object on unsupported entries."""

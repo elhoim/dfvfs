@@ -4,6 +4,7 @@
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 from dfvfs.vfs import tsk_partition_file_system
@@ -13,6 +14,8 @@ from tests import test_lib as shared_test_lib
 
 class TSKPartitionFileSystemTest(shared_test_lib.BaseTestCase):
     """Tests the TSK partition file system."""
+
+    # pylint: disable=protected-access
 
     def setUp(self):
         """Sets up the needed objects used throughout the test."""
@@ -245,6 +248,26 @@ class TSKPartitionFileSystemTest(shared_test_lib.BaseTestCase):
 
         self.assertIsNotNone(file_entry)
         self.assertEqual(file_entry.name, "")
+
+    def testOpenWithoutParent(self):
+        """Tests the Open function on a path specification without parent."""
+        fake_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_FAKE, location="/"
+        )
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_TSK_PARTITION,
+            location="/",
+            parent=fake_path_spec,
+        )
+        path_spec.parent = None
+
+        file_system = tsk_partition_file_system.TSKPartitionFileSystem(
+            context.Context(), path_spec
+        )
+        with self.assertRaisesRegex(errors.PathSpecError, "without parent"):
+            file_system.Open()
+
+        self.assertFalse(file_system._is_open)
 
 
 if __name__ == "__main__":

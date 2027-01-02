@@ -415,6 +415,79 @@ class EXTFileEntryTestWithEXT2(shared_test_lib.BaseTestCase):
         data_stream = file_entry.GetDataStream(data_stream_name)
         self.assertIsNotNone(data_stream)
 
+    def _NewFileEntryWithoutLocation(self, is_root=False, **kwargs):
+        """Creates a file entry of a fake file entry without a location.
+
+        Args:
+          is_root (Optional[bool]): True if the file entry is the root file entry.
+          kwargs (dict): attributes of the fake pyfsext file entry.
+
+        Returns:
+          EXTFileEntry: file entry of a file system with a test volume.
+        """
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_EXT,
+            inode=12,
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_FAKE, location="/"
+            ),
+        )
+        file_system = ext_file_system.EXTFileSystem(self._resolver_context, path_spec)
+        file_system._fsext_volume = shared_test_lib.TestVolume()
+        kwargs.setdefault("name", "file")
+        fsext_file_entry = types.SimpleNamespace(**kwargs)
+        return ext_file_entry.EXTFileEntry(
+            self._resolver_context,
+            file_system,
+            path_spec,
+            fsext_file_entry=fsext_file_entry,
+            is_root=is_root,
+        )
+
+    def testDeletionTimeNotSet(self):
+        """Test the deletion_time property of a file entry that was not deleted."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            file_mode=0o100644,
+            get_creation_time_as_integer=lambda: 0,
+            get_deletion_time_as_integer=lambda: 0,
+        )
+        self.assertIsNone(file_entry.deletion_time)
+
+    def testGetParentFileEntryOfRoot(self):
+        """Tests the GetParentFileEntry function on the root file entry."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            is_root=True,
+            file_mode=0o120777,
+            get_creation_time_as_integer=lambda: 0,
+            symbolic_link_target="target",
+        )
+        # Without the check for the root file entry "/" would be looked up.
+        file_entry.path_spec.location = "/file"
+
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(file_entry._file_system._fsext_volume.calls, [])
+
+    def testGetParentFileEntryWithoutLocation(self):
+        """Tests the GetParentFileEntry function without a location."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            file_mode=0o120777,
+            get_creation_time_as_integer=lambda: 0,
+            symbolic_link_target="target",
+        )
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(file_entry._file_system._fsext_volume.calls, [])
+
+    def testGetLinkedFileEntryWithUnresolvableLink(self):
+        """Tests GetLinkedFileEntry on a relative link without a location."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            file_mode=0o120777,
+            get_creation_time_as_integer=lambda: 0,
+            symbolic_link_target="target",
+        )
+        self.assertEqual(file_entry.link, "target")
+        self.assertIsNone(file_entry.GetLinkedFileEntry())
+        self.assertEqual(file_entry._file_system._fsext_volume.calls, [])
+
 
 class EXTFileEntryTestWithEXT4(shared_test_lib.BaseTestCase):
     """Tests the EXT file entry on an ext4 image."""

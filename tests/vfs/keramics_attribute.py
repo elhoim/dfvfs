@@ -160,5 +160,39 @@ class KeramicsExtendedAttributeTest(shared_test_lib.BaseTestCase):
             fake_test_attribute.get_size()
 
 
+@unittest.skipIf(pykeramics_vfs is None, "requires pykeramics")
+class KeramicsExtendedAttributeWithFakeDataStreamTest(shared_test_lib.BaseTestCase):
+    """Tests the Keramics extended attribute with a fake data stream."""
+
+    def testWithoutDataStream(self):
+        """Tests an extended attribute without a data stream."""
+        pykeramics_extended_attribute = types.SimpleNamespace(
+            get_data_stream=lambda: None
+        )
+
+        with self.assertRaisesRegex(errors.BackEndError, "Missing data stream"):
+            keramics_attribute.KeramicsExtendedAttribute(pykeramics_extended_attribute)
+
+    def testRead(self):
+        """Tests the read function without data and with a failing data stream."""
+
+        def _RaiseRuntimeError():
+            """Raises a RuntimeError."""
+            raise RuntimeError("damaged")
+
+        data_stream = types.SimpleNamespace(get_offset=lambda: 4, get_size=lambda: 4)
+        test_attribute = keramics_attribute.KeramicsExtendedAttribute(
+            types.SimpleNamespace(get_data_stream=lambda: data_stream)
+        )
+
+        self.assertEqual(test_attribute.read(), b"")
+
+        data_stream.get_size = _RaiseRuntimeError
+        # Reading nothing does not use the data stream.
+        self.assertEqual(test_attribute.read(0), b"")
+        with self.assertRaisesRegex(OSError, "damaged"):
+            test_attribute.read()
+
+
 if __name__ == "__main__":
     unittest.main()

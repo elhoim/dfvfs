@@ -5,8 +5,15 @@ import io
 import os
 import unittest
 
+from dfvfs.file_io import ewf_file_io
 from dfvfs.file_io import file_object_io
+from dfvfs.file_io import qcow_file_io
+from dfvfs.lib import errors
+from dfvfs.path import ewf_path_spec
 from dfvfs.path import fake_path_spec
+from dfvfs.path import mount_path_spec
+from dfvfs.path import os_path_spec
+from dfvfs.path import qcow_path_spec
 from dfvfs.resolver import context
 
 from tests import test_lib as shared_test_lib
@@ -28,6 +35,8 @@ class _PlainBytesFileObjectIO(file_object_io.FileObjectIO):
 
 class FileObjectIOTest(shared_test_lib.BaseTestCase):
     """Tests for FileObjectIO and FileIO base methods."""
+
+    # pylint: disable=protected-access
 
     def testClosedAndOpenOperations(self):
         """Tests FileObjectIO methods before open, when missing, and with tell/seek
@@ -135,6 +144,71 @@ class FileObjectIOTest(shared_test_lib.BaseTestCase):
                 unknown_size_io.read()
         finally:
             unknown_size_io.close()
+
+    def testOpenWithUnsupportedMode(self):
+        """Tests the Open function with a mode other than read-only binary."""
+        path_spec = fake_path_spec.FakePathSpec(location="/test")
+        test_file = _PlainBytesFileObjectIO(context.Context(), path_spec, b"data")
+
+        with self.assertRaisesRegex(ValueError, "Unsupported mode: w"):
+            test_file.Open(mode="w")
+
+        with self.assertRaisesRegex(OSError, "Not opened"):
+            test_file.read()
+
+    def testReadOfShortFile(self):
+        """Tests a chunked read of a file with less data than its size."""
+
+        class _LargeSizeBytesIO(io.BytesIO):
+            """File-like object that reports more data than it has."""
+
+            # pylint: disable=invalid-name
+            def get_size(self):
+                """Retrieves the size."""
+                return 20
+
+        class _SmallChunkFileObjectIO(_PlainBytesFileObjectIO):
+            """FileObjectIO that reads in chunks of 4 bytes."""
+
+            _MAXIMUM_READ_CHUNK_SIZE = 4
+
+        resolver_context = context.Context()
+        path_spec = fake_path_spec.FakePathSpec(location="/test")
+        test_file = _SmallChunkFileObjectIO(resolver_context, path_spec, b"abcdef")
+        test_file.Open()
+        test_file._file_object = _LargeSizeBytesIO(b"abcdef")
+        test_file._size = 20
+
+        self.assertEqual(test_file.read(12), b"abcdef")
+
+    def testOpenImageWithUnusableParent(self):
+        """Tests opening an image of which the parent path cannot be used."""
+        test_path_spec = ewf_path_spec.EWFPathSpec(
+            parent=os_path_spec.OSPathSpec(location="/image.E01")
+        )
+        test_path_spec.parent.location = "image\x00.E01"
+
+        file_object = ewf_file_io.EWFFile(context.Context(), test_path_spec)
+        with self.assertRaisesRegex(errors.PathSpecError, "Invalid parent"):
+            file_object.Open()
+
+    def testOpenImageWithMountedParent(self):
+        """Tests that a mount point as parent is resolved."""
+        test_path = self._GetTestFilePath(["ext2.qcow2"])
+        self._SkipIfPathNotExists(test_path)
+
+        resolver_context = context.Context()
+        resolver_context.RegisterMountPoint(
+            "qcow", os_path_spec.OSPathSpec(location=test_path)
+        )
+        test_path_spec = qcow_path_spec.QCOWPathSpec(
+            parent=mount_path_spec.MountPathSpec(identifier="qcow")
+        )
+
+        file_object = qcow_file_io.QCOWFile(resolver_context, test_path_spec)
+        file_object.Open()
+
+        self.assertEqual(file_object.get_size(), 4194304)
 
 
 if __name__ == "__main__":

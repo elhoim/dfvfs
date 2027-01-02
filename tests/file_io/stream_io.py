@@ -3,6 +3,7 @@
 
 import os
 import random
+import types
 import unittest
 import zlib
 
@@ -164,8 +165,45 @@ class _TestDeflateStream(stream_io.TransformStream):
         return output, b""
 
 
+class _TestDrainTransformStream(_TestTransformStream):
+    """Transform stream of which the buffered data ends without output."""
+
+    def __init__(self, resolver_context, path_spec):
+        """Initializes a test transform stream.
+
+        Args:
+          resolver_context (Context): resolver context.
+          path_spec (PathSpec): path specification.
+        """
+        super().__init__(resolver_context, path_spec, b"data")
+        self.at_end = False
+
+    def _HasBufferedTransformData(self):
+        """Determines if the transformer has buffered output."""
+        return True
+
+    def _IsTransformAtEnd(self):
+        """Determines if the transformer has reached EOF."""
+        return self.at_end
+
+    def _TransformData(self, input_data, finalize=False):
+        """Reaches the end of the stream without output.
+
+        Args:
+          input_data (bytes): buffered input bytes.
+          finalize (Optional[bool]): True if end of input has been reached.
+
+        Returns:
+          tuple[bytes, bytes]: no output and no remaining input.
+        """
+        self.at_end = True
+        return b"", b""
+
+
 class TransformStreamTest(shared_test_lib.BaseTestCase):
     """Tests for TransformStream."""
+
+    # pylint: disable=protected-access
 
     def testBufferedEmptyDrainDoesNotTruncate(self):
         """Tests that draining buffered data to empty falls through to read more."""
@@ -229,6 +267,76 @@ class TransformStreamTest(shared_test_lib.BaseTestCase):
             self.assertEqual(stream.get_size(), len(raw_data))
         finally:
             stream.close()
+
+    def _OpenTestStream(self, stream_class=_TestDeflateStream):
+        """Opens a stream of 30 bytes of which the size is not yet known.
+
+        Args:
+          stream_class (Optional[type]): class of the stream.
+
+        Returns:
+          TransformStream: opened stream.
+        """
+        compressor = zlib.compressobj()
+        compressed_data = compressor.compress(b"0123456789" * 3) + compressor.flush()
+        path_spec = fake_path_spec.FakePathSpec(location="/compressed")
+        test_stream = stream_class(context.Context(), path_spec, compressed_data)
+        test_stream.Open()
+        return test_stream
+
+    def testReadBeyondEndOfStreamOfUnknownSize(self):
+        """Tests reading at an offset beyond the end of the stream."""
+        test_stream = self._OpenTestStream()
+        test_stream.seek(100)
+
+        self.assertEqual(test_stream.read(1), b"")
+        self.assertEqual(test_stream.get_offset(), 100)
+        self.assertEqual(test_stream._stream_size, 30)
+
+    def testReadPastEndOfStreamOfUnknownSize(self):
+        """Tests that reading past the end determines the size of the stream."""
+        test_stream = self._OpenTestStream()
+        test_stream.seek(25)
+
+        self.assertEqual(test_stream.read(100), b"56789")
+        self.assertEqual(test_stream.get_offset(), 30)
+        self.assertEqual(test_stream._stream_size, 30)
+
+    def testSeekFromEndWithoutStreamSize(self):
+        """Tests seeking from the end of a stream of which the size is unknown."""
+
+        class _NoSizeStream(_TestDeflateStream):
+            """Stream of which the size cannot be determined."""
+
+            def _GetStreamSize(self):
+                """Determines the total size of the transformed output stream."""
+                return None
+
+        test_stream = self._OpenTestStream(stream_class=_NoSizeStream)
+
+        with self.assertRaisesRegex(OSError, "Invalid stream size"):
+            test_stream.seek(0, os.SEEK_END)
+
+        self.assertEqual(test_stream.get_offset(), 0)
+
+    def testDefaultBufferSize(self):
+        """Tests the _GetBufferSize function of a transform stream."""
+        test_stream = self._OpenTestStream()
+        buffer_size = stream_io.TransformStream._GetBufferSize(test_stream)
+
+        self.assertEqual(buffer_size, stream_io.TransformStream._DEFAULT_BUFFER_SIZE)
+
+    def testBufferedDataThatEndsTheStream(self):
+        """Tests buffered transform data that ends the stream without output."""
+        path_spec = fake_path_spec.FakePathSpec(location="/drain")
+        test_stream = _TestDrainTransformStream(context.Context(), path_spec)
+        test_stream.Open()
+        test_stream._transformer = types.SimpleNamespace()
+
+        self.assertFalse(test_stream._ReadNextTransformChunk())
+        self.assertTrue(test_stream.at_end)
+        # The transformer is only discarded after a failure.
+        self.assertIsNotNone(test_stream._transformer)
 
 
 if __name__ == "__main__":

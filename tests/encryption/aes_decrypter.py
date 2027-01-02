@@ -144,6 +144,19 @@ class AESDecrypterTestCase(test_lib.DecrypterTestCase):
                 unsupported="value",
             )
 
+    def testDecryptECB(self):
+        """Tests the Decrypt method in ECB mode with the FIPS-197 AES-128 example."""
+        decrypter = aes_decrypter.AESDecrypter(
+            cipher_mode=definitions.ENCRYPTION_MODE_ECB, key=bytes(range(16))
+        )
+        decrypted_data, remaining_encrypted_data = decrypter.Decrypt(
+            bytes.fromhex("69c4e0d86a7b0430d8cdb78070b4c55a") + b"rest"
+        )
+        self.assertEqual(
+            decrypted_data, bytes.fromhex("00112233445566778899aabbccddeeff")
+        )
+        self.assertEqual(remaining_encrypted_data, b"rest")
+
 
 if __name__ == "__main__":
     unittest.main()

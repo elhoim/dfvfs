@@ -210,6 +210,25 @@ class CLITabularTableViewTest(shared_test_lib.BaseTestCase):
         test_table_view.AddRow(["x", "y"])
         self.assertEqual(len(test_table_view._rows), 1)
 
+    def testWriteWithoutColumnNames(self):
+        """Tests the AddRow and Write functions of a table without column names."""
+        output_buffer = io.BytesIO()
+        output_writer = command_line.FileObjectOutputWriter(output_buffer)
+
+        table_view = command_line.CLITabularTableView()
+        table_view.Write(output_writer)
+        self.assertEqual(output_buffer.getvalue(), b"")
+
+        table_view.AddRow(["first", 2])
+        table_view.Write(output_writer)
+
+        self.assertEqual(output_buffer.getvalue().split(), [b"first", b"2"])
+
+        # Fewer column sizes than values are extended.
+        table_view = command_line.CLITabularTableView(column_sizes=[1])
+        table_view.AddRow(["a", "second"])
+        self.assertEqual(table_view._column_sizes, [1, 6])
+
 
 class CLIVolumeScannerMediatorTest(shared_test_lib.BaseTestCase):
     """Tests for the command line volume scanner mediator."""
@@ -1437,6 +1456,67 @@ class CLIVolumeScannerMediatorTest(shared_test_lib.BaseTestCase):
             )
         finally:
             getpass.getpass = original_getpass
+
+    def testParseVolumeIdentifiersStringExceedingMaximum(self):
+        """Tests too many separate volume identifiers."""
+
+        class _SmallRangeMediator(command_line.CLIVolumeScannerMediator):
+            """Mediator that supports at most 2 volume identifiers."""
+
+            _MAXIMUM_RANGE_SIZE = 2
+
+        mediator = _SmallRangeMediator()
+
+        # A repeated identifier does not count twice.
+        self.assertEqual(mediator._ParseVolumeIdentifiersString("1,2,1"), ["v1", "v2"])
+        with self.assertRaisesRegex(ValueError, "Invalid volume identifier range: 3"):
+            mediator._ParseVolumeIdentifiersString("1,2,3")
+
+    def testPrintPartitionIdentifiersOverviewWithoutExtents(self):
+        """Tests the overview of a partition without extents."""
+        output_buffer = io.BytesIO()
+        mediator = command_line.CLIVolumeScannerMediator(
+            output_writer=command_line.FileObjectOutputWriter(output_buffer)
+        )
+        volume = types.SimpleNamespace(extents=[], identifier="p1")
+        volume_system = types.SimpleNamespace(GetVolumeByIdentifier=lambda _: volume)
+
+        mediator._PrintPartitionIdentifiersOverview(volume_system, ["p1"])
+
+        last_line = output_buffer.getvalue().splitlines()[-1]
+        self.assertEqual(last_line.split(), [b"p1"])
+
+    def testSanitizeTerminalStringWithoutValue(self):
+        """Tests _SanitizeTerminalString without a value."""
+        mediator = command_line.CLIVolumeScannerMediator()
+
+        for value in (None, ""):
+            self.assertEqual(mediator._SanitizeTerminalString(value), "")
+
+    def testUnlockEncryptedVolumeWithoutSelection(self):
+        """Tests UnlockEncryptedVolume without a usable selection."""
+        credentials = types.SimpleNamespace(CREDENTIALS=["password"])
+        locked_node = types.SimpleNamespace(
+            type_indicator=definitions.TYPE_INDICATOR_BDE
+        )
+
+        # The input ends without a selection, respectively after an index of 0.
+        for input_data, expected_text in (
+            (b"", b"Select a credential"),
+            (b"0\n", b"Unsupported credential: 0"),
+        ):
+            output_buffer = io.BytesIO()
+            mediator = command_line.CLIVolumeScannerMediator(
+                input_reader=command_line.FileObjectInputReader(io.BytesIO(input_data)),
+                output_writer=command_line.FileObjectOutputWriter(output_buffer),
+            )
+
+            result = mediator.UnlockEncryptedVolume(
+                None, None, locked_node, credentials
+            )
+
+            self.assertFalse(result)
+            self.assertIn(expected_text, output_buffer.getvalue())
 
 
 if __name__ == "__main__":

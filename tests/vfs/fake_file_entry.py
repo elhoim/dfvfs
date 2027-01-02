@@ -6,6 +6,7 @@ import unittest
 
 from dfvfs.lib import definitions
 from dfvfs.path import factory as path_spec_factory
+from dfvfs.path import fake_path_spec
 from dfvfs.resolver import context
 from dfvfs.vfs import fake_file_entry
 from dfvfs.vfs import fake_file_system
@@ -435,6 +436,53 @@ class FakeFileEntryTest(shared_test_lib.BaseTestCase):
             ).name,
             "inside.txt",
         )
+
+    def testSizeOfFile(self):
+        """Test the size property of a file with data."""
+        path_spec = fake_path_spec.FakePathSpec(
+            location="/test_data/testdir_fake/file1.txt"
+        )
+        file_entry = self._file_system.GetFileEntryByPathSpec(path_spec)
+
+        self.assertEqual(file_entry.size, 5)
+
+    def testGetSubFileEntryByNameOnFile(self):
+        """Tests the GetSubFileEntryByName function on a file."""
+        path_spec = fake_path_spec.FakePathSpec(
+            location="/test_data/testdir_fake/file1.txt"
+        )
+        file_entry = self._file_system.GetFileEntryByPathSpec(path_spec)
+
+        self.assertIsNone(file_entry.GetSubFileEntryByName("file2.txt"))
+
+    def testGetLinkedFileEntryWithUnresolvableLink(self):
+        """Tests GetLinkedFileEntry on links that cannot be resolved."""
+        self._file_system.AddFileEntry(
+            "/bytes_link",
+            file_entry_type=definitions.FILE_ENTRY_TYPE_LINK,
+            link_data=b"target",
+        )
+        path_spec = fake_path_spec.FakePathSpec(location="/bytes_link")
+        file_entry = self._file_system.GetFileEntryByPathSpec(path_spec)
+
+        self.assertTrue(file_entry.IsLink())
+        self.assertIsNone(file_entry.GetLinkedFileEntry())
+
+        # A relative link at a path without a parent cannot be resolved.
+        class TestLinkFileSystem(fake_file_system.FakeFileSystem):
+            """Fake file system of which every path contains a relative link."""
+
+            def GetDataByPath(self, _path):
+                """Retrieves the data associated to a path."""
+                return "target"
+
+        file_entry = fake_file_entry.FakeFileEntry(
+            self._resolver_context,
+            TestLinkFileSystem(self._resolver_context, self._fake_path_spec),
+            fake_path_spec.FakePathSpec(location="/"),
+            file_entry_type=definitions.FILE_ENTRY_TYPE_LINK,
+        )
+        self.assertIsNone(file_entry.GetLinkedFileEntry())
 
 
 if __name__ == "__main__":

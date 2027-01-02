@@ -72,6 +72,25 @@ class EncryptionManagerTest(shared_test_lib.BaseTestCase):
         decrypter_object = manager.EncryptionManager.GetDecrypter("bogus")
         self.assertIsNone(decrypter_object)
 
+    def testGetDecrypterWithUnsupportedValue(self):
+        """Tests GetDecrypter with a value that is not a string."""
+        self.assertIsNone(manager.EncryptionManager.GetDecrypter(None))
+
+    def testRegisterDecrypters(self):
+        """Tests the RegisterDecrypters function."""
+        number_of_decrypters = len(manager.EncryptionManager._decrypters)
+
+        manager.EncryptionManager.RegisterDecrypters([TestDecrypter])
+        try:
+            self.assertEqual(
+                len(manager.EncryptionManager._decrypters), number_of_decrypters + 1
+            )
+            self.assertIsInstance(
+                manager.EncryptionManager.GetDecrypter("test"), TestDecrypter
+            )
+        finally:
+            manager.EncryptionManager.DeregisterDecrypter(TestDecrypter)
+
 
 if __name__ == "__main__":
     unittest.main()

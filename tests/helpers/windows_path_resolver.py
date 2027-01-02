@@ -579,6 +579,141 @@ class WindowsPathResolverTest(shared_test_lib.BaseTestCase):
         finally:
             self._resolver_context.DeregisterMountPoint("WIN_MNT")
 
+    def _CreateDirectoryEntry(self, names=(), failing=False, location="/"):
+        """Creates a fake directory file entry.
+
+        Args:
+          names (Optional[list[str]]): names of the sub file entries.
+          failing (Optional[bool]): True if listing or looking up sub file entries
+              fails after the names.
+          location (Optional[str]): location of the directory.
+
+        Returns:
+          types.SimpleNamespace: fake file entry.
+        """
+        sub_file_entries = [types.SimpleNamespace(name=name) for name in names]
+
+        def _GetSubFileEntryByName(_name, case_sensitive=True):
+            """Fails to look up a sub file entry."""
+            raise errors.BackEndError("damaged directory")
+
+        class _FailingDirectory:
+            """Iterable that fails after the sub file entries."""
+
+            def __iter__(self):
+                """Yields the sub file entries."""
+                yield from sub_file_entries
+                raise errors.BackEndError("damaged directory")
+
+        return types.SimpleNamespace(
+            GetSubFileEntryByName=_GetSubFileEntryByName,
+            path_spec=types.SimpleNamespace(comparable=location),
+            sub_file_entries=_FailingDirectory() if failing else sub_file_entries,
+        )
+
+    def testGetSubFileEntryByNameWithFailingDirectory(self):
+        """Tests _GetSubFileEntryByName on a directory that cannot be read."""
+        path_resolver = windows_path_resolver.WindowsPathResolver(
+            self._os_file_system, self._os_path_spec
+        )
+
+        # The match that was found before the failure is returned.
+        path_resolver._use_directory_cache = True
+        directory = self._CreateDirectoryEntry(names=["File"], failing=True)
+        sub_file_entry = path_resolver._GetSubFileEntryByName(directory, "file")
+        self.assertEqual(sub_file_entry.name, "File")
+
+        for use_directory_cache in (False, True):
+            path_resolver._use_directory_cache = use_directory_cache
+            path_resolver._directory_cache["/"] = path_resolver._UNCACHEABLE_DIRECTORY
+
+            self.assertIsNone(path_resolver._GetSubFileEntryByName(directory, "file"))
+
+    def testGetSubFileEntryByNameWithUncacheableDirectories(self):
+        """Tests _GetSubFileEntryByName with more directories than are cached."""
+
+        class _SmallCachePathResolver(windows_path_resolver.WindowsPathResolver):
+            """Path resolver that caches a single directory without entries."""
+
+            _MAXIMUM_CACHED_DIRECTORY_ENTRIES = 0
+            _MAXIMUM_NUMBER_OF_CACHED_DIRECTORIES = 1
+
+        path_resolver = _SmallCachePathResolver(
+            self._os_file_system, self._os_path_spec
+        )
+        path_resolver._use_directory_cache = True
+
+        for location in ("/first", "/second"):
+            directory = self._CreateDirectoryEntry(
+                names=["file", "other"], location=location
+            )
+            sub_file_entry = path_resolver._GetSubFileEntryByName(directory, "file")
+            self.assertEqual(sub_file_entry.name, "file")
+
+        self.assertEqual(list(path_resolver._directory_cache), ["/second"])
+
+    def testResolvePathWithoutRootFileEntry(self):
+        """Tests ResolvePath on a file system without a root file entry."""
+        file_system = types.SimpleNamespace(
+            GetRootFileEntry=lambda: None,
+            type_indicator=definitions.TYPE_INDICATOR_TSK,
+        )
+        path_resolver = windows_path_resolver.WindowsPathResolver(
+            file_system, self._raw_path_spec
+        )
+
+        self.assertIsNone(path_resolver.ResolvePath("C:\\"))
+        self.assertIsNone(path_resolver.ResolvePath("C:\\file"))
+
+        # Going up from a file entry of which the parent cannot be determined.
+        directory = types.SimpleNamespace(
+            name="directory", GetParentFileEntry=lambda: None
+        )
+        file_system.GetRootFileEntry = lambda: types.SimpleNamespace(
+            path_spec=types.SimpleNamespace(comparable="/")
+        )
+
+        class _SingleDirectoryPathResolver(windows_path_resolver.WindowsPathResolver):
+            """Path resolver that finds the same directory for every name."""
+
+            def _GetSubFileEntryByName(self, file_entry, name):
+                """Retrieves the directory."""
+                return directory
+
+        path_resolver = _SingleDirectoryPathResolver(file_system, self._raw_path_spec)
+        path_resolver._use_directory_cache = False
+
+        self.assertIsNone(path_resolver.ResolvePath("C:\\directory\\.."))
+
+    def testGetWindowsPathWithoutParentAttribute(self):
+        """Tests GetWindowsPath of a path specification without a parent."""
+        path_resolver = windows_path_resolver.WindowsPathResolver(
+            self._tsk_file_system, self._raw_path_spec
+        )
+        path_spec = types.SimpleNamespace(
+            location="/file", type_indicator=definitions.TYPE_INDICATOR_TSK
+        )
+
+        with self.assertRaisesRegex(errors.PathSpecError, "missing parent"):
+            path_resolver.GetWindowsPath(path_spec)
+
+    def testSetEnvironmentVariableWithUnsupportedValue(self):
+        """Tests that unsupported values of environment variables are ignored."""
+        path_resolver = windows_path_resolver.WindowsPathResolver(
+            self._os_file_system, self._os_path_spec
+        )
+
+        for value in (None, 1, "", "%unterminated", "a:b", "\\\\server\\share"):
+            path_resolver.SetEnvironmentVariable("Variable", value)
+
+        self.assertEqual(path_resolver._environment_variables, {})
+
+        path_resolver.SetEnvironmentVariable("Variable", "%SystemRoot%\\System32")
+        self.assertEqual(
+            path_resolver._environment_variables,
+            {"VARIABLE": "%SystemRoot%\\System32"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -73,6 +73,13 @@ class XFSPathSpecTest(test_lib.PathSpecTestCase):
 
         self.assertEqual(path_spec.comparable, expected_comparable)
 
+    def testGetOwnComparableKey(self):
+        """Tests the GetOwnComparableKey function."""
+        path_spec = xfs_path_spec.XFSPathSpec(
+            inode=11075, location="/file", parent=self._path_spec
+        )
+        self.assertEqual(path_spec.GetOwnComparableKey(), ("XFS", (11075, "/file")))
+
 
 if __name__ == "__main__":
     unittest.main()

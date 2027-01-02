@@ -102,6 +102,40 @@ class BDEHelperTest(shared_test_lib.BaseTestCase):
             bde_helper.BDEUnlockVolume(_FailStartupKeyVolume(), path_spec, key_chain)
         )
 
+    def testBDEOpenAndUnlockVolumeWithRejectedCredentials(self):
+        """Tests credentials that the BDE volume rejects."""
+
+        class _RejectingBDEVolume(_FakeBDEVolume):
+            """BDE volume that rejects every credential."""
+
+            def set_password(self, password):
+                """Rejects the password."""
+                raise ValueError("rejected password")
+
+            def set_recovery_password(self, recovery_password):
+                """Rejects the recovery password."""
+                raise ValueError("rejected recovery password")
+
+            def read_startup_key(self, startup_key):
+                """Rejects the startup key."""
+                raise ValueError("rejected startup key")
+
+        path_spec = bde_path_spec.BDEPathSpec(
+            parent=fake_path_spec.FakePathSpec(location="/bde")
+        )
+        for name in ("password", "recovery_password", "startup_key"):
+            key_chain = keychain.KeyChain()
+            key_chain.SetCredential(path_spec, name, "wrong")
+
+            volume = _RejectingBDEVolume()
+            with self.assertRaisesRegex(OSError, "rejected"):
+                bde_helper.BDEOpenVolume(volume, path_spec, object(), key_chain)
+            self.assertIsNone(volume.opened_file_object)
+
+            if name != "startup_key":
+                is_unlocked = bde_helper.BDEUnlockVolume(volume, path_spec, key_chain)
+                self.assertFalse(is_unlocked, name)
+
 
 if __name__ == "__main__":
     unittest.main()

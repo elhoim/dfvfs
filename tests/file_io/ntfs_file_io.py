@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Tests for the file-like object implementation using pyfsntfs."""
 
+import types
 import unittest
 
 from dfvfs.file_io import ntfs_file_io
 from dfvfs.lib import definitions
 from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
+from dfvfs.resolver import context
+from dfvfs.resolver import resolver
 
 from tests.file_io import test_lib
 
@@ -171,6 +174,28 @@ class NTFSFileTest(test_lib.NTFSImageFileTestCase):
         )
         with self.assertRaises(OSError):
             ntfs_file_io.NTFSFile(self._resolver_context, nul_stream_path_spec).Open()
+
+    def testOpenWithoutNTFSFileEntry(self):
+        """Tests opening a file entry without a native NTFS file entry."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_NTFS,
+            location="\\passwords.txt",
+            parent=self._os_path_spec,
+        )
+        file_entry = types.SimpleNamespace(GetNTFSFileEntry=lambda: None)
+        file_system = types.SimpleNamespace(
+            GetFileEntryByPathSpec=lambda _path_spec: file_entry
+        )
+        original_function = resolver.Resolver.__dict__["OpenFileSystem"]
+        resolver.Resolver.OpenFileSystem = classmethod(
+            lambda _cls, _path_spec, resolver_context=None: file_system
+        )
+        try:
+            file_object = ntfs_file_io.NTFSFile(context.Context(), path_spec)
+            with self.assertRaisesRegex(OSError, "Unable to open NTFS file entry"):
+                file_object.Open()
+        finally:
+            resolver.Resolver.OpenFileSystem = original_function
 
 
 if __name__ == "__main__":

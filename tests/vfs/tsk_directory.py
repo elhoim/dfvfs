@@ -175,6 +175,41 @@ class TSKDirectoryTest(shared_test_lib.BaseTestCase):
         self.assertEqual(results[0].inode, 7)
         self.assertIsNone(results[0].location)
 
+    def testEntriesGeneratorWithNameThatIsNotBytes(self):
+        """Tests that a directory entry with a name that is not bytes is ignored."""
+
+        def _NewEntry(inode, name):
+            """Creates a fake TSK directory entry."""
+            return types.SimpleNamespace(
+                info=types.SimpleNamespace(
+                    fs_info=True,
+                    meta=types.SimpleNamespace(addr=inode),
+                    name=types.SimpleNamespace(flags=0, name=name),
+                )
+            )
+
+        tsk_entries = [_NewEntry(11, None), _NewEntry(12, b"file")]
+        fs_info = types.SimpleNamespace(open_dir=lambda **_kwargs: tsk_entries)
+        file_system = types.SimpleNamespace(
+            GetFsInfo=lambda: fs_info,
+            GetRootInode=lambda: 2,
+            IsNTFS=lambda: False,
+            JoinPath=lambda segments: "/".join([""] + segments[1:]),
+            PATH_SEPARATOR="/",
+        )
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_TSK,
+            location="/",
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_FAKE, location="/"
+            ),
+        )
+        directory = tsk_directory.TSKDirectory(file_system, path_spec)
+
+        inodes = [entry.inode for entry in directory.entries]
+
+        self.assertEqual(inodes, [12])
+
 
 if __name__ == "__main__":
     unittest.main()

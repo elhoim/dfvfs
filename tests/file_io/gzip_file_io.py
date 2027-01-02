@@ -5,7 +5,9 @@ import unittest
 
 from dfvfs.file_io import gzip_file_io
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
+from dfvfs.path import fake_path_spec
 from dfvfs.resolver import context
 
 from tests.file_io import test_lib
@@ -152,6 +154,18 @@ class GzipFileTest(test_lib.SyslogTestCase):
         data = file_object.read(size=506631 + 4)
         self.assertEqual(len(data), 506631)
         self.assertEqual(data[-4:], b"\x02\x00\x80\x00")
+
+    def testOpenWithoutParent(self):
+        """Tests the Open function on a path specification without parent."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_GZIP,
+            parent=fake_path_spec.FakePathSpec(location="/file.gz"),
+        )
+        path_spec.parent = None
+        file_object = gzip_file_io.GzipFile(self._resolver_context, path_spec)
+
+        with self.assertRaisesRegex(errors.PathSpecError, "without parent"):
+            file_object.Open()
 
 
 if __name__ == "__main__":

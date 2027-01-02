@@ -4,6 +4,7 @@
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 from dfvfs.vfs import luksde_file_entry
@@ -134,6 +135,16 @@ class LUKSDEFileEntryTest(shared_test_lib.BaseTestCase):
 
         self.assertIsNotNone(file_entry)
         self.assertTrue(file_entry.IsLocked())
+
+    def testInitializeWithoutVolume(self):
+        """Tests the __init__ function on a file system without a volume."""
+        file_system = luksde_file_system.LUKSDEFileSystem(
+            self._resolver_context, self._luksde_path_spec
+        )
+        with self.assertRaisesRegex(errors.BackEndError, "Missing LUKSDE volume"):
+            luksde_file_entry.LUKSDEFileEntry(
+                self._resolver_context, file_system, self._luksde_path_spec
+            )
 
 
 if __name__ == "__main__":

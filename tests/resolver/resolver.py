@@ -3,6 +3,7 @@
 
 import ntpath
 import os
+import posixpath
 import tempfile
 import types
 import unittest
@@ -130,7 +131,9 @@ class ResolverTest(shared_test_lib.BaseTestCase):
                         slash_entry = resolver.Resolver.OpenFileEntry(
                             path_spec_factory.Factory.NewPathSpec(
                                 definitions.TYPE_INDICATOR_OS,
-                                location=f"{os.path.sep:s}directory_link{os.path.sep:s}",
+                                location=(
+                                    f"{os.path.sep:s}directory_link{os.path.sep:s}"
+                                ),
                                 parent=mount_spec,
                             ),
                             resolver_context=self._resolver_context,
@@ -182,13 +185,16 @@ class ResolverTest(shared_test_lib.BaseTestCase):
             """Simulates Windows ntpath.realpath() for test paths."""
             if path in symlinks:
                 return symlinks[path]
-            return ntpath.normpath(path)
+            # Like Windows, relative paths are resolved against the current
+            # working directory.
+            return ntpath.normpath(ntpath.join("C:\\work", path))
 
         fake_win_path = types.SimpleNamespace(
             sep="\\",
             altsep="/",
             join=ntpath.join,
             realpath=_FakeWinRealPath,
+            dirname=ntpath.dirname,
             splitdrive=ntpath.splitdrive,
         )
         fake_win_os = types.SimpleNamespace(
@@ -225,6 +231,218 @@ class ResolverTest(shared_test_lib.BaseTestCase):
         finally:
             resolver.Resolver._OS_IS_WINDOWS = original_is_windows
             resolver.os = original_os
+
+    def _ResolveWithFakePaths(self, location, resolved_paths, mount_location="/mnt"):
+        """Resolves a mounted OS path specification with a simulated file system.
+
+        Every path is considered to be a symbolic link.
+
+        Args:
+          location (str): location relative to the mount point.
+          resolved_paths (dict[str, str]): real path of every path that is resolved.
+          mount_location (Optional[str]): location of the mount point.
+
+        Returns:
+          PathSpec: resolved path specification.
+        """
+
+        class _TestResolver(resolver.Resolver):
+            """Resolver with simulated real paths."""
+
+            @classmethod
+            def ResolveRealPath(cls, path):
+                """Retrieves the simulated real path."""
+                return resolved_paths[path]
+
+        fake_os = types.SimpleNamespace(
+            path=types.SimpleNamespace(
+                altsep=None,
+                commonpath=posixpath.commonpath,
+                islink=lambda _path: True,
+                join=posixpath.join,
+                sep="/",
+                split=posixpath.split,
+            ),
+            sep="/",
+        )
+        mount_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS, location=mount_location
+        )
+        # Set the location afterwards to prevent it from being made absolute.
+        mount_path_spec.location = mount_location
+        resolver_context = context.Context()
+        resolver_context.RegisterMountPoint("fake", mount_path_spec)
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS,
+            location=location,
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_MOUNT, identifier="fake"
+            ),
+        )
+
+        original_os = resolver.os
+        resolver.os = fake_os
+        try:
+            return _TestResolver.ResolveMountPoint(
+                path_spec, resolver_context=resolver_context
+            )
+        finally:
+            resolver.os = original_os
+
+    def testResolveMountedPath(self):
+        """Tests resolving a mounted symbolic link and its confinement."""
+        # A mount location with a trailing separator is not doubled.
+        path_spec = self._ResolveWithFakePaths(
+            "/link",
+            {"/mnt/": "/mnt", "/mnt/link": "/mnt/target", "/mnt": "/mnt"},
+            mount_location="/mnt/",
+        )
+        # The symbolic link itself is returned.
+        self.assertEqual(path_spec.location, os.path.abspath("/mnt/link"))
+
+        # The paths have nothing in common, as with different Windows drives.
+        with self.assertRaisesRegex(errors.AccessError, "outside mount point"):
+            self._ResolveWithFakePaths(
+                "/link", {"/mnt": "/mnt", "/mnt/link": "relative"}
+            )
+
+        # The directory that contains the link is outside of the mount point.
+        for resolved_parent in ("/other", "relative"):
+            with self.assertRaisesRegex(errors.AccessError, "outside mount point"):
+                self._ResolveWithFakePaths(
+                    "/dir/link",
+                    {
+                        "/mnt": "/mnt",
+                        "/mnt/dir": resolved_parent,
+                        "/mnt/dir/link": "/mnt/target",
+                    },
+                )
+
+    def testResolveMountPointWithInvalidPathSpecs(self):
+        """Tests resolving invalid mounted OS path specifications."""
+        os_mount = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS, location=os.path.abspath("mount")
+        )
+        null_mount = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS, location="mount"
+        )
+        null_mount.location = "mount\x00"
+        fake_mount = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_FAKE, location="/"
+        )
+        test_cases = (
+            (fake_mount, "/file", errors.MountPointError, "Unsupported mount point"),
+            (null_mount, f"{os.path.sep:s}file", errors.MountPointError, "Unsupp"),
+            (os_mount, None, errors.PathSpecError, "missing location"),
+            (os_mount, "a\x00b", errors.PathSpecError, "Invalid path spec"),
+            (os_mount, "relative", errors.AccessError, "outside mount point"),
+        )
+        for mounted_path_spec, location, error_class, message in test_cases:
+            self._resolver_context.RegisterMountPoint("invalid", mounted_path_spec)
+            try:
+                path_spec = path_spec_factory.Factory.NewPathSpec(
+                    definitions.TYPE_INDICATOR_OS,
+                    location="/",
+                    parent=path_spec_factory.Factory.NewPathSpec(
+                        definitions.TYPE_INDICATOR_MOUNT, identifier="invalid"
+                    ),
+                )
+                path_spec.location = location
+
+                with self.assertRaisesRegex(error_class, message):
+                    resolver.Resolver.ResolveMountPoint(
+                        path_spec, resolver_context=self._resolver_context
+                    )
+            finally:
+                self._resolver_context.DeregisterMountPoint("invalid")
+
+    def testOpenWithoutPathSpec(self):
+        """Tests the open functions with a value that is not a path specification."""
+        for open_function in (
+            resolver.Resolver.OpenFileEntry,
+            resolver.Resolver.OpenFileObject,
+            resolver.Resolver.OpenFileSystem,
+        ):
+            with self.assertRaisesRegex(TypeError, "Unsupported path specification"):
+                open_function("/image.raw")
+
+    def testOpenWithBuiltInContext(self):
+        """Tests the open functions with the built in resolver context."""
+        test_path = self._GetTestFilePath(["password.txt"])
+        self._SkipIfPathNotExists(test_path)
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS, location=test_path
+        )
+
+        self.assertIs(resolver.Resolver.ResolveMountPoint(path_spec), path_spec)
+
+        file_entry = resolver.Resolver.OpenFileEntry(path_spec)
+        self.assertEqual(file_entry.name, "password.txt")
+
+        file_system = resolver.Resolver.OpenFileSystem(path_spec)
+        self.assertEqual(file_system.type_indicator, definitions.TYPE_INDICATOR_OS)
+
+        file_object = resolver.Resolver.OpenFileObject(path_spec)
+        self.assertEqual(file_object.get_size(), os.path.getsize(test_path))
+
+    def testResolveMountPointWithTrailingSeparator(self):
+        """Tests that a trailing separator of a mount location is not doubled."""
+        mount_location = os.path.abspath("mount")
+        mount_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS, location=mount_location
+        )
+        mount_path_spec.location = f"{mount_location:s}{os.path.sep:s}"
+        self._resolver_context.RegisterMountPoint("trailing", mount_path_spec)
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS,
+            location="/",
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_MOUNT, identifier="trailing"
+            ),
+        )
+        path_spec.location = f"{os.path.sep:s}file"
+
+        try:
+            resolved_path_spec = resolver.Resolver.ResolveMountPoint(
+                path_spec, resolver_context=self._resolver_context
+            )
+        finally:
+            self._resolver_context.DeregisterMountPoint("trailing")
+
+        self.assertEqual(
+            resolved_path_spec.location,
+            os.path.join(os.path.realpath(mount_location), "file"),
+        )
+
+    def testResolveRealPathOfDriveRelativePath(self):
+        """Tests ResolveRealPath of a Windows path relative to a drive."""
+
+        def _FakeWinRealPath(path):
+            """Simulates Windows ntpath.realpath() with a directory per drive."""
+            if path == "D:.":
+                return "D:\\current"
+            return ntpath.normpath(path)
+
+        fake_win_os = types.SimpleNamespace(
+            path=types.SimpleNamespace(
+                altsep="/",
+                join=ntpath.join,
+                realpath=_FakeWinRealPath,
+                sep="\\",
+                splitdrive=ntpath.splitdrive,
+            )
+        )
+        original_is_windows = resolver.Resolver._OS_IS_WINDOWS
+        original_os = resolver.os
+        resolver.Resolver._OS_IS_WINDOWS = True
+        resolver.os = fake_win_os
+        try:
+            resolved_path = resolver.Resolver.ResolveRealPath("D:.\\sub\\\\file")
+        finally:
+            resolver.Resolver._OS_IS_WINDOWS = original_is_windows
+            resolver.os = original_os
+
+        self.assertEqual(resolved_path, "D:\\current\\sub\\file")
 
 
 if __name__ == "__main__":

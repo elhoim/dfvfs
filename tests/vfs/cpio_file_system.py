@@ -4,10 +4,13 @@
 import types
 import unittest
 
+from dfvfs.file_io import fake_file_io
 from dfvfs.lib import definitions
 from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
+from dfvfs.path import fake_path_spec
 from dfvfs.resolver import context
+from dfvfs.resolver import resolver
 from dfvfs.vfs import cpio_file_system
 
 from tests import test_lib as shared_test_lib
@@ -154,6 +157,46 @@ class CPIOFileSystemTest(shared_test_lib.BaseTestCase):
                 )
             )
         )
+
+    def testOpenWithEmptyPath(self):
+        """Tests that an archive member without a path is not indexed."""
+
+        def _NewASCIIEntry(name, mode):
+            """Builds a "new ASCII" CPIO entry without file data."""
+            values = [1, mode, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(name), 0]
+            data = b"070701" + b"".join(f"{value:08x}".encode() for value in values)
+            data += name
+            return data + b"\x00" * (-len(data) % 4)
+
+        archive_data = b"".join(
+            [
+                _NewASCIIEntry(b"\x00", 0o100644),
+                _NewASCIIEntry(b"file\x00", 0o100644),
+                _NewASCIIEntry(b"TRAILER!!!\x00", 0),
+            ]
+        )
+        resolver_context = context.Context()
+        parent_path_spec = fake_path_spec.FakePathSpec(location="/archive.cpio")
+        fake_file_object = fake_file_io.FakeFile(
+            resolver_context, parent_path_spec, archive_data
+        )
+        fake_file_object.Open()
+
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_CPIO, location="/", parent=parent_path_spec
+        )
+        file_system = cpio_file_system.CPIOFileSystem(resolver_context, path_spec)
+
+        original_function = resolver.Resolver.__dict__["OpenFileObject"]
+        resolver.Resolver.OpenFileObject = classmethod(
+            lambda _cls, _path_spec, resolver_context=None: fake_file_object
+        )
+        try:
+            file_system.Open()
+        finally:
+            resolver.Resolver.OpenFileObject = original_function
+
+        self.assertEqual(file_system.GetDirectoryEntries("/"), ["/file"])
 
 
 if __name__ == "__main__":

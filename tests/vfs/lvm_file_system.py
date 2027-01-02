@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Tests for a file system implementation using pyvslvm."""
 
+import types
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 from dfvfs.vfs import lvm_file_system
@@ -13,6 +15,8 @@ from tests import test_lib as shared_test_lib
 
 class LVMFileSystemTest(shared_test_lib.BaseTestCase):
     """Tests the LVM file system."""
+
+    # pylint: disable=protected-access
 
     def setUp(self):
         """Sets up the needed objects used throughout the test."""
@@ -179,6 +183,65 @@ class LVMFileSystemTest(shared_test_lib.BaseTestCase):
 
         self.assertIsNotNone(file_entry)
         self.assertEqual(file_entry.name, "")
+
+    def testOpenWithoutParent(self):
+        """Tests the Open function on a path specification without parent."""
+        fake_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_FAKE, location="/"
+        )
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_LVM, location="/", parent=fake_path_spec
+        )
+        path_spec.parent = None
+
+        file_system = lvm_file_system.LVMFileSystem(context.Context(), path_spec)
+        with self.assertRaisesRegex(errors.PathSpecError, "without parent"):
+            file_system.Open()
+
+        self.assertFalse(file_system._is_open)
+
+    def testLookupWithInvalidVolumeIndex(self):
+        """Tests lookups of a path specification with an invalid volume_index."""
+        file_system = lvm_file_system.LVMFileSystem(
+            self._resolver_context, self._lvm_path_spec
+        )
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_LVM,
+            location="/",
+            parent=self._lvm_path_spec.parent,
+        )
+        path_spec.volume_index = -1
+
+        # The invalid index is not replaced by the virtual root location.
+        self.assertFalse(file_system.FileEntryExistsByPathSpec(path_spec))
+        self.assertIsNone(file_system.GetFileEntryByPathSpec(path_spec))
+        self.assertIsNone(file_system.GetLVMLogicalVolumeByPathSpec(path_spec))
+
+    def testOpenWithPhysicalVolumeFailure(self):
+        """Tests that the volume is closed if the physical volumes cannot be read."""
+        test_volume = shared_test_lib.TestVolume(error=OSError("damaged"))
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_LVM,
+            location="/",
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_OS,
+                location=self._GetTestFilePath(["password.txt"]),
+            ),
+        )
+        file_system = lvm_file_system.LVMFileSystem(self._resolver_context, path_spec)
+
+        original_module = lvm_file_system.pyvslvm
+        lvm_file_system.pyvslvm = types.SimpleNamespace(handle=lambda: test_volume)
+        try:
+            with self.assertRaisesRegex(OSError, "damaged"):
+                file_system.Open()
+        finally:
+            lvm_file_system.pyvslvm = original_module
+
+        self.assertEqual(
+            test_volume.calls, [("physical volumes", None), ("close", None)]
+        )
+        self.assertFalse(file_system._is_open)
 
 
 if __name__ == "__main__":

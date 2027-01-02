@@ -2,6 +2,7 @@
 """Tests for the Keramics file-like object."""
 
 import os
+import types
 import unittest
 
 try:
@@ -208,6 +209,24 @@ class KeramicsFileTest(shared_test_lib.BaseTestCase):
                 open_file.seek(2**64, os.SEEK_SET)
         finally:
             open_file.close()
+
+    def testReadWithFailingDataStream(self):
+        """Tests that an error of reading the data stream is raised as OSError."""
+
+        def _Read(_size):
+            """Raises a ValueError."""
+            raise ValueError("damaged")
+
+        file_object = keramics_file_io.KeramicsFile(
+            self._resolver_context, self.GetPathSpec("/passwords.txt")
+        )
+        file_object.Open()
+        file_object._keramics_data_stream = types.SimpleNamespace(
+            get_offset=lambda: 0, get_size=lambda: 4, read=_Read
+        )
+
+        with self.assertRaisesRegex(OSError, "damaged"):
+            file_object.read()
 
 
 if __name__ == "__main__":

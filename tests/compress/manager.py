@@ -75,6 +75,13 @@ class CompressionManagerTest(shared_test_lib.BaseTestCase):
         self.assertIsNone(manager.CompressionManager.GetDecompressor(None))
         self.assertIsNone(manager.CompressionManager.GetDecompressor(123))
 
+    def testDecompressorDefaults(self):
+        """Tests the default properties of a decompressor."""
+        test_decompressor = TestDecompressor()
+
+        self.assertFalse(test_decompressor.eof)
+        self.assertTrue(test_decompressor.needs_input)
+
 
 if __name__ == "__main__":
     unittest.main()

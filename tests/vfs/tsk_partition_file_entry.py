@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Tests for the partition file entry implementation using pytsk3."""
 
+import types
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 from dfvfs.vfs import tsk_partition_file_entry
@@ -486,6 +488,8 @@ class TSKPartitionFileEntryTestBSDDisklabel(shared_test_lib.BaseTestCase):
 class TSKPartitionFileEntryTestMBR(shared_test_lib.BaseTestCase):
     """TSK partition file entry tests on MBR."""
 
+    # pylint: disable=protected-access
+
     def setUp(self):
         """Sets up the needed objects used throughout the test."""
         self._resolver_context = context.Context()
@@ -703,6 +707,47 @@ class TSKPartitionFileEntryTestMBR(shared_test_lib.BaseTestCase):
 
         data_stream = file_entry.GetDataStream("bogus")
         self.assertIsNone(data_stream)
+
+    def testInitializeWithMissingVolume(self):
+        """Test the __init__ function on a non-existing part_index."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_TSK_PARTITION,
+            part_index=99,
+            parent=self._tsk_partition_path_spec.parent,
+        )
+        with self.assertRaisesRegex(errors.BackEndError, "Missing"):
+            tsk_partition_file_entry.TSKPartitionFileEntry(
+                self._resolver_context, self._file_system, path_spec
+            )
+
+    def testGetDirectoryOnFile(self):
+        """Tests the _GetDirectory function on a file entry that is not one."""
+        file_entry = tsk_partition_file_entry.TSKPartitionFileEntry(
+            self._resolver_context,
+            self._file_system,
+            self._tsk_partition_path_spec,
+            is_virtual=True,
+        )
+        file_entry.entry_type = definitions.FILE_ENTRY_TYPE_FILE
+
+        self.assertIsNone(file_entry._GetDirectory())
+        self.assertEqual(file_entry.number_of_sub_file_entries, 0)
+
+    def testSizeAndExtentsWithoutSectorInformation(self):
+        """Tests size and GetExtents on a volume system part without sectors."""
+        root_file_entry = self._file_system.GetFileEntryByPathSpec(
+            self._tsk_partition_path_spec
+        )
+        self.assertIsNone(root_file_entry.size)
+
+        file_entry = tsk_partition_file_entry.TSKPartitionFileEntry(
+            self._resolver_context,
+            self._file_system,
+            self._tsk_partition_path_spec,
+            tsk_vs_part=types.SimpleNamespace(),
+        )
+        self.assertIsNone(file_entry.size)
+        self.assertEqual(file_entry.GetExtents(), [])
 
 
 if __name__ == "__main__":

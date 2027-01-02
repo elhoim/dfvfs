@@ -383,6 +383,20 @@ class OSFileSystemTest(shared_test_lib.BaseTestCase):
             os.path.exists = original_exists
             os.getcwd = original_getcwd
 
+    def testPathsOnWindows(self):
+        """Tests the path separator and JoinPath as defined on Windows."""
+        windows_platform = types.SimpleNamespace(system=lambda: "Windows")
+        module = shared_test_lib.ImportModuleCopy(
+            os_file_system, {"platform": windows_platform}
+        )
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS, location="."
+        )
+        file_system = module.OSFileSystem(context.Context(), path_spec)
+
+        self.assertEqual(file_system.PATH_SEPARATOR, "\\")
+        self.assertEqual(file_system.JoinPath(["C:", "Windows"]), "C:\\Windows")
+
 
 if __name__ == "__main__":
     unittest.main()

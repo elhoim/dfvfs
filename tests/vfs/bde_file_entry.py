@@ -5,6 +5,7 @@ import types
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 from dfvfs.resolver import resolver
@@ -213,6 +214,16 @@ class BDEFileEntryTest(shared_test_lib.BaseTestCase):
 
         self.assertIsNotNone(file_entry)
         self.assertTrue(file_entry.IsVirtual())
+
+    def testInitializeWithoutVolume(self):
+        """Tests the __init__ function on a file system without a volume."""
+        file_system = bde_file_system.BDEFileSystem(
+            self._resolver_context, self._bde_path_spec
+        )
+        with self.assertRaisesRegex(errors.BackEndError, "Missing BDE volume"):
+            bde_file_entry.BDEFileEntry(
+                self._resolver_context, file_system, self._bde_path_spec
+            )
 
 
 if __name__ == "__main__":

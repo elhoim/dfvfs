@@ -2,6 +2,7 @@
 """Tests for the encrypted stream file-like object."""
 
 import os
+import types
 import unittest
 
 from dfvfs.file_io import encrypted_stream_io
@@ -420,6 +421,43 @@ class AESEncryptedStreamTest(test_lib.PaddedSyslogTestCase):
             self.assertEqual(oversized_file.get_offset(), 1248)
         finally:
             oversized_file.close()
+
+    def testGetTransformerWithUnsupportedMethod(self):
+        """Tests the _GetTransformer function with an unsupported method."""
+        file_object = encrypted_stream_io.EncryptedStream(
+            self._resolver_context, self._encrypted_stream_path_spec
+        )
+        file_object._encryption_method = "bogus"
+
+        with self.assertRaisesRegex(OSError, "Unsupported encryption method: bogus"):
+            file_object._GetTransformer()
+
+    def testGetSizeWithUnknownDecryptedSize(self):
+        """Tests that the stream is decrypted if its size cannot be determined."""
+
+        class _UnknownSizeEncryptedStream(encrypted_stream_io.EncryptedStream):
+            """Encrypted stream of which the decrypter cannot predict the size."""
+
+            def _GetTransformer(self):
+                """Retrieves a decrypter."""
+                decrypter = super()._GetTransformer()
+                return types.SimpleNamespace(
+                    Decrypt=decrypter.Decrypt,
+                    GetDecryptedSize=lambda _encrypted_size: None,
+                )
+
+        file_object = _UnknownSizeEncryptedStream(
+            self._resolver_context, self._encrypted_stream_path_spec
+        )
+        file_object.Open()
+
+        expected_file_object = encrypted_stream_io.EncryptedStream(
+            self._resolver_context, self._encrypted_stream_path_spec
+        )
+        expected_file_object.Open()
+
+        self.assertEqual(file_object.get_size(), expected_file_object.get_size())
+        self.assertEqual(file_object.read(), expected_file_object.read())
 
 
 class BlowfishEncryptedStreamWithKeyChainTest(test_lib.PaddedSyslogTestCase):

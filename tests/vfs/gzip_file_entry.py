@@ -6,9 +6,11 @@ import unittest
 
 from dfvfs.file_io import fake_file_io
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.path import fake_path_spec
 from dfvfs.resolver import context
+from dfvfs.resolver import resolver
 from dfvfs.vfs import gzip_file_entry
 from dfvfs.vfs import gzip_file_system
 
@@ -159,6 +161,20 @@ class GZIPFileEntryTest(shared_test_lib.BaseTestCase):
 
         data_stream = file_entry.GetDataStream("bogus")
         self.assertIsNone(data_stream)
+
+    def testInitializeWithoutFileObject(self):
+        """Tests the __init__ function if the gzip file cannot be opened."""
+        original_function = resolver.Resolver.__dict__["OpenFileObject"]
+        resolver.Resolver.OpenFileObject = classmethod(
+            lambda _cls, _path_spec, resolver_context=None: None
+        )
+        try:
+            with self.assertRaisesRegex(errors.BackEndError, "Missing gzip file"):
+                gzip_file_entry.GzipFileEntry(
+                    context.Context(), None, fake_path_spec.FakePathSpec(location="/")
+                )
+        finally:
+            resolver.Resolver.OpenFileObject = original_function
 
 
 if __name__ == "__main__":

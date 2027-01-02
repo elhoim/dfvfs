@@ -60,6 +60,25 @@ class EncodingManagerTest(shared_test_lib.BaseTestCase):
         decoder_object = manager.EncodingManager.GetDecoder("bogus")
         self.assertIsNone(decoder_object)
 
+    def testGetDecoderWithUnsupportedValue(self):
+        """Tests GetDecoder with a value that is not a string."""
+        self.assertIsNone(manager.EncodingManager.GetDecoder(None))
+
+    def testRegisterDecoders(self):
+        """Tests the RegisterDecoders function."""
+        number_of_decoders = len(manager.EncodingManager._decoders)
+
+        manager.EncodingManager.RegisterDecoders([TestDecoder])
+        try:
+            self.assertEqual(
+                len(manager.EncodingManager._decoders), number_of_decoders + 1
+            )
+            self.assertIsInstance(
+                manager.EncodingManager.GetDecoder("test"), TestDecoder
+            )
+        finally:
+            manager.EncodingManager.DeregisterDecoder(TestDecoder)
+
 
 if __name__ == "__main__":
     unittest.main()

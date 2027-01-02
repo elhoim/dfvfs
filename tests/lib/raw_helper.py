@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the storage media RAW image support helper functions."""
 
+import types
 import unittest
 
 from dfvfs.lib import definitions
@@ -861,6 +862,23 @@ class GlobRawFileTest(shared_test_lib.BaseTestCase):
                 raw_helper.RawGlobPathSpec(
                     file_system, raw_path_spec.RawPathSpec(parent=bad_parent)
                 )
+
+    def testGlobWithoutDirectory(self):
+        """Tests globbing of segment files with locations without a separator."""
+        locations = {"image.000", "image.001"}
+        file_system = types.SimpleNamespace(
+            FileEntryExistsByPathSpec=lambda path_spec: path_spec.location in locations,
+            PATH_SEPARATOR="/",
+        )
+        path_spec = raw_path_spec.RawPathSpec(
+            parent=fake_path_spec.FakePathSpec(location="image.000")
+        )
+        segment_path_specs = raw_helper.RawGlobPathSpec(file_system, path_spec)
+
+        self.assertEqual(
+            [segment_path_spec.location for segment_path_spec in segment_path_specs],
+            ["image.000", "image.001"],
+        )
 
 
 if __name__ == "__main__":

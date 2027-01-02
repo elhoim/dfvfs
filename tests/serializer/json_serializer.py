@@ -2,11 +2,14 @@
 """Tests for the serializer object implementation using JSON."""
 
 import os
+import sys
+import types
 import unittest
 
 from dfvfs.lib import definitions
 from dfvfs.path import cs_path_spec
 from dfvfs.path import encrypted_stream_path_spec
+from dfvfs.path import fake_path_spec
 from dfvfs.path import gpt_path_spec
 from dfvfs.path import keramics_path_spec
 from dfvfs.path import os_path_spec
@@ -20,9 +23,16 @@ from dfvfs.serializer import json_serializer as serializer
 
 from tests import test_lib as shared_test_lib
 
+try:
+    from pykeramics import vfs as keramics_vfs
+except ImportError:
+    keramics_vfs = None
+
 
 class JsonPathSpecSerializerTest(shared_test_lib.BaseTestCase):
     """Tests for the JSON path specification serializer."""
+
+    # pylint: disable=protected-access
 
     def setUp(self):
         """Sets up the needed objects used throughout the test."""
@@ -249,6 +259,175 @@ class JsonPathSpecSerializerTest(shared_test_lib.BaseTestCase):
         )
         with self.assertRaises(ValueError):
             serializer.JsonPathSpecSerializer.ReadSerialized(deep_json)
+
+    def testReadSerializedInvalidBytes(self):
+        """Tests ReadSerialized with a bytes value that is not valid base64."""
+        for value in ("not base64!", "\\u00e9"):
+            json_string = f'{{"__type__": "bytes", "value": "{value:s}"}}'
+            with self.assertRaisesRegex(TypeError, "Invalid serialized bytes value"):
+                serializer.JsonPathSpecSerializer.ReadSerialized(json_string)
+
+    def testReadSerializedKeramicsLocationWithoutPyKeramics(self):
+        """Tests ReadSerialized of a Keramics location without pykeramics."""
+        json_string = (
+            '{"__type__": "KeramicsVfsLocation", "layers": [["OS", "/image.raw"]]}'
+        )
+        original_module = sys.modules.get("pykeramics")
+        # A None entry makes the import of the module raise ImportError.
+        sys.modules["pykeramics"] = None
+        try:
+            with self.assertRaisesRegex(TypeError, "without pykeramics"):
+                serializer.JsonPathSpecSerializer.ReadSerialized(json_string)
+        finally:
+            if original_module is None:
+                del sys.modules["pykeramics"]
+            else:
+                sys.modules["pykeramics"] = original_module
+
+    @unittest.skipIf(keramics_vfs is None, "requires pykeramics")
+    def testReadSerializedInvalidKeramicsLocation(self):
+        """Tests ReadSerialized with invalid Keramics location layers."""
+        test_cases = (
+            ("null", "Invalid serialized KeramicsVfsLocation value"),
+            ("[]", "Invalid serialized KeramicsVfsLocation value"),
+            ('[["OS"]]', "Invalid serialized KeramicsVfsLocation layer"),
+            ('[["OS", 1]]', "Invalid serialized KeramicsVfsLocation layer"),
+            ('[["BOGUS", "/"]]', "Unsupported Keramics VFS type: BOGUS"),
+        )
+        for layers, message in test_cases:
+            json_string = f'{{"__type__": "KeramicsVfsLocation", "layers": {layers:s}}}'
+            with self.assertRaisesRegex(TypeError, message):
+                serializer.JsonPathSpecSerializer.ReadSerialized(json_string)
+
+    def testGetKeramicsVfsTypesByLabel(self):
+        """Tests that VFS types that cannot be used as a base are skipped."""
+
+        def _NewBaseFromString(vfs_type, _path):
+            """Creates a base location, which only works for the OS type."""
+            if vfs_type != 1:
+                raise RuntimeError("unsupported")
+
+            return types.SimpleNamespace(to_string=lambda: "OS: /")
+
+        fake_pykeramics_vfs = types.SimpleNamespace(
+            VfsLocation=types.SimpleNamespace(new_base_from_string=_NewBaseFromString),
+            VfsType=types.SimpleNamespace(Layer=2, Os=1),
+        )
+        decoder_class = serializer._PathSpecJsonDecoder
+        original_cache = decoder_class._KERAMICS_VFS_TYPES_BY_LABEL
+        decoder_class._KERAMICS_VFS_TYPES_BY_LABEL = None
+        try:
+            vfs_types = decoder_class._GetKeramicsVfsTypesByLabel(fake_pykeramics_vfs)
+        finally:
+            decoder_class._KERAMICS_VFS_TYPES_BY_LABEL = original_cache
+
+        self.assertEqual(vfs_types, {"OS": 1})
+
+    def testReadSerializedInvalidRowCondition(self):
+        """Tests ReadSerialized with a row condition that has no column name."""
+        json_string = (
+            '{"__type__": "PathSpec", "type_indicator": "SQLITE_BLOB", '
+            '"row_condition": [1, "==", 1]}'
+        )
+        with self.assertRaisesRegex(TypeError, "Invalid row_condition value"):
+            serializer.JsonPathSpecSerializer.ReadSerialized(json_string)
+
+    def testEncodeDeepKeramicsLocation(self):
+        """Tests encoding a Keramics location with too many layers."""
+
+        class VfsLocation:
+            """Location with a parent."""
+
+            # pylint: disable=invalid-name
+
+            def __init__(self, parent=None):
+                """Initializes a location."""
+                self.parent = parent
+
+            def to_string(self):
+                """Retrieves the string representation."""
+                return "OS: /"
+
+        location = VfsLocation()
+        for _ in range(256):
+            location = VfsLocation(parent=location)
+
+        with self.assertRaisesRegex(ValueError, "layer depth exceeded"):
+            serializer._PathSpecJsonEncoder()._EncodeValue(location)
+
+    def testEncodeInvalidPathSpec(self):
+        """Tests encoding objects that are not a valid path specification."""
+        encoder = serializer._PathSpecJsonEncoder()
+        with self.assertRaises(TypeError):
+            encoder.default("/image.raw")
+
+        path_spec = os_path_spec.OSPathSpec(location="/image.raw")
+        path_spec.parent = "/"
+        with self.assertRaises(TypeError):
+            encoder.default(path_spec)
+
+        path_spec = fake_path_spec.FakePathSpec(location="/")
+        path_spec.parent = path_spec
+        with self.assertRaisesRegex(ValueError, "Circular"):
+            encoder.default(path_spec)
+
+    def testRecursionErrors(self):
+        """Tests that a RecursionError of the JSON module is raised as ValueError."""
+
+        def _Raise(*_args, **_kwargs):
+            """Raises a RecursionError."""
+            raise RecursionError("too deep")
+
+        class _Decoder(serializer._PathSpecJsonDecoder):
+            """Decoder that exceeds the recursion limit."""
+
+            decode = _Raise
+
+        class _Encoder(serializer._PathSpecJsonEncoder):
+            """Encoder that exceeds the recursion limit."""
+
+            default = _Raise
+
+        original_decoder = serializer._PathSpecJsonDecoder
+        original_encoder = serializer._PathSpecJsonEncoder
+        serializer._PathSpecJsonDecoder = _Decoder
+        serializer._PathSpecJsonEncoder = _Encoder
+        try:
+            with self.assertRaisesRegex(ValueError, "nesting depth exceeded"):
+                serializer.JsonPathSpecSerializer.ReadSerialized("{}")
+
+            with self.assertRaisesRegex(ValueError, "nesting depth exceeded"):
+                serializer.JsonPathSpecSerializer.WriteSerialized(
+                    fake_path_spec.FakePathSpec(location="/")
+                )
+        finally:
+            serializer._PathSpecJsonDecoder = original_decoder
+            serializer._PathSpecJsonEncoder = original_encoder
+
+    @unittest.skipIf(keramics_vfs is None, "requires pykeramics")
+    def testReadSerializedKeramicsLocationThatIsRejected(self):
+        """Tests ReadSerialized of a location that pykeramics rejects."""
+
+        def _NewBaseFromString(_vfs_type, _path):
+            """Raises a RuntimeError."""
+            raise RuntimeError("rejected path")
+
+        decoder_class = serializer._PathSpecJsonDecoder
+        # Determine the VFS types before the location class is replaced.
+        decoder_class._GetKeramicsVfsTypesByLabel(keramics_vfs)
+        json_string = (
+            '{"__type__": "KeramicsVfsLocation", "layers": [["OS", "/image.raw"]]}'
+        )
+
+        original_location = keramics_vfs.VfsLocation
+        keramics_vfs.VfsLocation = types.SimpleNamespace(
+            new_base_from_string=_NewBaseFromString
+        )
+        try:
+            with self.assertRaisesRegex(TypeError, "rejected path"):
+                serializer.JsonPathSpecSerializer.ReadSerialized(json_string)
+        finally:
+            keramics_vfs.VfsLocation = original_location
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the Hierarchical File System (HFS) file-like object."""
 
+import types
 import unittest
 
 from dfvfs.file_io import hfs_file_io
@@ -8,6 +9,7 @@ from dfvfs.lib import definitions
 from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
+from dfvfs.resolver import resolver
 
 from tests.file_io import test_lib
 
@@ -164,6 +166,39 @@ class HFSFileTest(test_lib.HFSImageFileTestCase):
             self.assertEqual(resource_fork_file.get_offset(), 2)
         finally:
             resource_fork_file.close()
+
+    def testOpenWithoutHFSFileEntry(self):
+        """Tests opening entries that have no data to read."""
+        test_cases = (
+            (False, "file entry", "Not a regular file"),
+            (True, None, "Unable to open HFS file entry"),
+        )
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_HFS,
+            location="/passwords.txt",
+            parent=self._raw_path_spec,
+        )
+        original_function = resolver.Resolver.__dict__["OpenFileSystem"]
+        try:
+            for is_file, fshfs_file_entry, expected_message in test_cases:
+                file_entry = types.SimpleNamespace(
+                    GetHFSFileEntry=lambda value=fshfs_file_entry: value,
+                    IsFile=lambda value=is_file: value,
+                )
+                file_system = types.SimpleNamespace(
+                    GetFileEntryByPathSpec=lambda _path_spec, value=file_entry: value
+                )
+                resolver.Resolver.OpenFileSystem = classmethod(
+                    lambda _cls, _path_spec, resolver_context=None, value=file_system: (
+                        value
+                    )
+                )
+                file_object = hfs_file_io.HFSFile(self._resolver_context, path_spec)
+
+                with self.assertRaisesRegex(OSError, expected_message):
+                    file_object.Open()
+        finally:
+            resolver.Resolver.OpenFileSystem = original_function
 
 
 if __name__ == "__main__":

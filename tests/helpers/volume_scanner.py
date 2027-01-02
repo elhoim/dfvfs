@@ -1086,6 +1086,75 @@ class VolumeScannerTest(shared_test_lib.BaseTestCase):
         ]
         self.assertEqual(base_path_specs, expected_base_path_specs)
 
+    def testGetBasePathSpecsOnVSSRootWithSingleStore(self):
+        """Tests that _GetBasePathSpecs stops at a volume shadow snapshot root."""
+
+        class _TestVolumeScanner(volume_scanner.VolumeScanner):
+            """Volume scanner that records the scan node that is scanned."""
+
+            def _ScanVolume(self, scan_context, scan_node, options, base_path_specs):
+                """Records the path specification of the scan node."""
+                base_path_specs.append(scan_node.path_spec)
+
+        image_path_spec = fake_path_spec.FakePathSpec(location="/image")
+        vss_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_VSHADOW, location="/", parent=image_path_spec
+        )
+        store_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_VSHADOW, store_index=0, parent=image_path_spec
+        )
+        scan_context = source_scanner.SourceScannerContext()
+        root_node = scan_context.AddScanNode(image_path_spec, None)
+        vss_node = scan_context.AddScanNode(vss_path_spec, root_node)
+        scan_context.AddScanNode(store_path_spec, vss_node)
+        scan_context.SetSourceType(definitions.SOURCE_TYPE_STORAGE_MEDIA_IMAGE)
+
+        path_specs = _TestVolumeScanner()._GetBasePathSpecs(
+            scan_context, volume_scanner.VolumeScannerOptions()
+        )
+
+        self.assertEqual(path_specs, [vss_path_spec])
+
+    def testScanEncryptedVolumeAbort(self):
+        """Tests that an interrupted unlock prompt raises UserAbort."""
+
+        class _InterruptedMediator(TestVolumeScannerMediator):
+            """Mediator of which the unlock prompt is interrupted."""
+
+            def UnlockEncryptedVolume(
+                self, source_scanner_object, scan_context, locked_scan_node, credentials
+            ):
+                """Simulates the user pressing Ctrl^C."""
+                raise KeyboardInterrupt
+
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_BDE,
+            parent=fake_path_spec.FakePathSpec(location="/bde"),
+        )
+        scan_context = source_scanner.SourceScannerContext()
+        scan_node = scan_context.AddScanNode(path_spec, None)
+        scanner = volume_scanner.VolumeScanner(mediator=_InterruptedMediator())
+
+        with self.assertRaisesRegex(errors.UserAbort, "aborted"):
+            scanner._ScanEncryptedVolume(
+                scan_context, scan_node, volume_scanner.VolumeScannerOptions()
+            )
+
+    def testSelectVolumeIdentifiersNotListed(self):
+        """Tests selecting a volume that is not one of the volume identifiers."""
+        volume_system = types.SimpleNamespace(
+            GetVolumeByIdentifier=lambda identifier: identifier,
+            VOLUME_IDENTIFIER_PREFIX="v",
+            volume_identifiers=["v1"],
+            volumes=[types.SimpleNamespace(identifier="v1")],
+        )
+        scanner = volume_scanner.VolumeScanner()
+
+        with self.assertRaisesRegex(errors.ScannerError, "Unsupported volume ident"):
+            scanner._SelectVolumeIdentifiers(
+                volume_system, ["v2"], "GetVolumeIdentifiers", "missing mediator"
+            )
+
 
 class WindowsVolumeScannerTest(shared_test_lib.BaseTestCase):
     """Tests for a Windows volume scanner."""
@@ -1678,6 +1747,62 @@ class WindowsVolumeScannerTest(shared_test_lib.BaseTestCase):
             self.assertEqual(opened_specs, [live_ntfs_spec])
         finally:
             resolver.Resolver.OpenFileSystem = original_open_fs
+
+    def testScanFileSystemThatCannotBeOpened(self):
+        """Tests _ScanFileSystem on a file system that cannot be opened."""
+        test_path = self._GetTestFilePath(["password.txt"])
+        self._SkipIfPathNotExists(test_path)
+
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_EXT,
+            location="/",
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_OS, location=test_path
+            ),
+        )
+        scan_node = source_scanner.SourceScanNode(path_spec)
+        base_path_specs = []
+
+        scanner = volume_scanner.WindowsVolumeScanner()
+        scanner._ScanFileSystem(scan_node, base_path_specs)
+
+        self.assertEqual(base_path_specs, [])
+
+    def testScanForWindowsVolumeWithOnlySnapshots(self):
+        """Tests that a snapshot is used if there is no other base volume."""
+        test_path = self._GetTestFilePath(["vss.raw"])
+        self._SkipIfPathNotExists(test_path)
+
+        snapshot_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_NTFS,
+            location="\\",
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_VSHADOW,
+                store_index=0,
+                parent=path_spec_factory.Factory.NewPathSpec(
+                    definitions.TYPE_INDICATOR_OS, location=test_path
+                ),
+            ),
+        )
+
+        class _TestVolumeScanner(volume_scanner.WindowsVolumeScanner):
+            """Volume scanner that only finds a snapshot."""
+
+            def _GetBasePathSpecs(self, scan_context, options):
+                """Determines the base path specifications."""
+                return [snapshot_path_spec]
+
+            def _ScanFileSystemForWindowsDirectory(self, path_resolver):
+                """Pretends that every file system has a Windows directory."""
+                self._windows_directory = "C:\\Windows"
+                return True
+
+        scanner = _TestVolumeScanner()
+        result = scanner.ScanForWindowsVolume(test_path)
+
+        self.assertTrue(result)
+        self.assertEqual(scanner._file_system.type_indicator, "NTFS")
+        self.assertEqual(scanner._path_resolver._mount_point, snapshot_path_spec.parent)
 
 
 if __name__ == "__main__":

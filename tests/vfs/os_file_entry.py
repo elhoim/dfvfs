@@ -895,6 +895,263 @@ class OSFileEntryTest(shared_test_lib.BaseTestCase):
             os_file_entry.xattr = original_entry_xattr
             os_attribute.xattr = original_attribute_xattr
 
+    def _CreateSymbolicLink(self, target, link_path):
+        """Creates a symbolic link or skips the test if not supported.
+
+        Args:
+          target (str): target of the symbolic link.
+          link_path (str): path of the symbolic link.
+
+        Raises:
+          SkipTest: if symbolic links are not supported.
+        """
+        try:
+            os.symlink(target, link_path)
+        except (AttributeError, NotImplementedError, OSError):
+            self.skipTest("symbolic links not supported")
+
+    def _CreateTestMount(self, temp_path):
+        """Creates a mounted directory with a file and a directory outside it.
+
+        Args:
+          temp_path (str): path of the temporary directory.
+
+        Returns:
+          tuple[str, str]: paths of the mounted and of the outside directory.
+        """
+        temp_path = os.path.realpath(temp_path)
+        mount_path = os.path.join(temp_path, "mount")
+        outside_path = os.path.join(temp_path, "outside")
+        os.mkdir(mount_path)
+        os.mkdir(outside_path)
+
+        for path in (mount_path, outside_path):
+            with open(os.path.join(path, "target"), "wb") as file_object:
+                file_object.write(b"data")
+
+        mount_target_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS, location=mount_path
+        )
+        self._resolver_context.RegisterMountPoint("MNT", mount_target_path_spec)
+        self.addCleanup(self._resolver_context.DeregisterMountPoint, "MNT")
+
+        return mount_path, outside_path
+
+    def _GetMountedFileEntry(self, mount_path, name, file_entry_class=None):
+        """Creates a file entry of a file in the test mount.
+
+        The file entry is created directly, so that a symbolic link that refers
+        outside of the mount point can be tested.
+
+        Args:
+          mount_path (str): path of the mounted directory.
+          name (str): name of the file.
+          file_entry_class (Optional[type]): class of the file entry, where None
+              represents OSFileEntry.
+
+        Returns:
+          OSFileEntry: file entry.
+        """
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS,
+            location=self._file_system.JoinPath([name]),
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_MOUNT, identifier="MNT"
+            ),
+        )
+        file_entry_class = file_entry_class or os_file_entry.OSFileEntry
+        return file_entry_class(
+            self._resolver_context,
+            self._file_system,
+            path_spec,
+            resolved_location=os.path.join(mount_path, name),
+        )
+
+    def testInitializeMountedWithoutResolvedLocation(self):
+        """Tests the __init__ function on a mounted path specification."""
+        with tempfile.TemporaryDirectory() as temp_path:
+            self._CreateTestMount(temp_path)
+            path_spec = path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_OS,
+                location=self._file_system.JoinPath(["target"]),
+                parent=path_spec_factory.Factory.NewPathSpec(
+                    definitions.TYPE_INDICATOR_MOUNT, identifier="MNT"
+                ),
+            )
+            file_entry = os_file_entry.OSFileEntry(
+                self._resolver_context, self._file_system, path_spec
+            )
+
+            self.assertTrue(file_entry.IsFile())
+            self.assertEqual(file_entry.size, 4)
+
+            # A mounted file entry without a location has no parent.
+            path_spec.location = ""
+            self.assertIsNone(file_entry.GetParentFileEntry())
+
+    def testLinkOnMount(self):
+        """Tests symbolic links that stay within the mount point."""
+        with tempfile.TemporaryDirectory() as temp_path:
+            mount_path, _ = self._CreateTestMount(temp_path)
+            self._CreateSymbolicLink("target", os.path.join(mount_path, "to_file"))
+            self._CreateSymbolicLink(".", os.path.join(mount_path, "to_root"))
+
+            file_entry = self._GetMountedFileEntry(mount_path, "to_file")
+            self.assertEqual(file_entry.link, self._file_system.JoinPath(["target"]))
+
+            file_entry = self._GetMountedFileEntry(mount_path, "to_root")
+            self.assertEqual(file_entry.link, self._file_system.PATH_SEPARATOR)
+
+            linked_file_entry = file_entry.GetLinkedFileEntry()
+            self.assertEqual(
+                linked_file_entry.path_spec.location, self._file_system.PATH_SEPARATOR
+            )
+            self.assertTrue(linked_file_entry.IsDirectory())
+
+    def testLinkOutsideMount(self):
+        """Tests symbolic links that refer outside of the mount point."""
+        with tempfile.TemporaryDirectory() as temp_path:
+            mount_path, outside_path = self._CreateTestMount(temp_path)
+            link_path = os.path.join(mount_path, "out")
+            self._CreateSymbolicLink(os.path.join(outside_path, "target"), link_path)
+
+            # A link that leaves the mount and returns is not followed.
+            hop_path = os.path.join(outside_path, "hop")
+            self._CreateSymbolicLink(os.path.join(mount_path, "target"), hop_path)
+            self._CreateSymbolicLink(hop_path, os.path.join(mount_path, "via_outside"))
+
+            file_entry = self._GetMountedFileEntry(mount_path, "out")
+            self.assertEqual(file_entry.link, os.readlink(link_path))
+            with self.assertRaisesRegex(errors.AccessError, "outside mount point"):
+                file_entry.GetLinkedFileEntry()
+
+            file_entry = self._GetMountedFileEntry(mount_path, "via_outside")
+            with self.assertRaisesRegex(errors.AccessError, "outside mount point"):
+                file_entry.GetLinkedFileEntry()
+
+            # The link cannot be read a second time.
+            class _UnreadableLinkFileEntry(os_file_entry.OSFileEntry):
+                """File entry with a link outside the mount point."""
+
+                def _GetRawLink(self):
+                    """Retrieves the host-path target of a symbolic link."""
+                    return os.path.join(outside_path, "target")
+
+            file_entry = self._GetMountedFileEntry(
+                mount_path, "target", file_entry_class=_UnreadableLinkFileEntry
+            )
+            self.assertEqual(file_entry._GetLink(), "")
+
+    def testLinkOnMountOnAnotherDrive(self):
+        """Tests symbolic links of which the common path cannot be determined."""
+        with tempfile.TemporaryDirectory() as temp_path:
+            mount_path, _ = self._CreateTestMount(temp_path)
+            self._CreateSymbolicLink("target", os.path.join(mount_path, "to_file"))
+            self._CreateSymbolicLink("to_file", os.path.join(mount_path, "to_link"))
+
+            # Windows raises ValueError for paths on different drives.
+            def _NewOS(number_of_successful_calls):
+                """Creates an os module of which commonpath fails."""
+                calls = []
+
+                def _CommonPath(paths):
+                    """Determines the common path or raises ValueError."""
+                    calls.append(paths)
+                    if len(calls) > number_of_successful_calls:
+                        raise ValueError("different drives")
+                    return os.path.commonpath(paths)
+
+                path_module = types.SimpleNamespace(
+                    **{name: getattr(os.path, name) for name in dir(os.path)}
+                )
+                path_module.commonpath = _CommonPath
+                return types.SimpleNamespace(path=path_module, readlink=os.readlink)
+
+            file_entry = self._GetMountedFileEntry(mount_path, "to_file")
+            link_chain_entry = self._GetMountedFileEntry(mount_path, "to_link")
+
+            original_os = os_file_entry.os
+            try:
+                os_file_entry.os = _NewOS(0)
+                self.assertEqual(file_entry.link, "target")
+
+                with self.assertRaises(errors.AccessError):
+                    file_entry.GetLinkedFileEntry()
+
+                # Only the check of the parent of an intermediate link fails.
+                os_file_entry.os = _NewOS(1)
+                with self.assertRaises(errors.AccessError):
+                    link_chain_entry.GetLinkedFileEntry()
+            finally:
+                os_file_entry.os = original_os
+
+    def testLinkToFileSystemRoot(self):
+        """Tests a symbolic link to the root of the host file system."""
+        with tempfile.TemporaryDirectory() as temp_path:
+            link_path = os.path.join(os.path.realpath(temp_path), "to_root")
+            # On Windows the temporary directory can be on another drive than
+            # the working directory.
+            drive, _ = os.path.splitdrive(link_path)
+            root_path = os.path.join(drive, os.path.sep)
+            self._CreateSymbolicLink(root_path, link_path)
+
+            path_spec = path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_OS, location=link_path
+            )
+            file_entry = self._file_system.GetFileEntryByPathSpec(path_spec)
+
+            self.assertEqual(file_entry.link, root_path)
+
+    def testGetSubFileEntryByNameWithoutDirectory(self):
+        """Tests GetSubFileEntryByName without a directory to search."""
+
+        class _NoDirectoryFileEntry(os_file_entry.OSFileEntry):
+            """Directory file entry of which the directory is not available."""
+
+            def _GetDirectory(self):
+                """Retrieves a directory."""
+                return None
+
+        class _UnexpectedDirectoryFileEntry(os_file_entry.OSFileEntry):
+            """File entry of which the directory should not be requested."""
+
+            def _GetDirectory(self):
+                """Raises an AssertionError."""
+                raise AssertionError("directory requested")
+
+        file_entry = _NoDirectoryFileEntry(
+            self._resolver_context, self._file_system, self._os_path_spec
+        )
+        self.assertIsNone(file_entry.GetSubFileEntryByName("file1.txt"))
+
+        # A directory is only requested for a directory file entry.
+        file_entry = os_file_entry.OSFileEntry(
+            self._resolver_context, self._file_system, self._os_path_spec
+        )
+        self.assertIsNotNone(file_entry.GetSubFileEntryByName("file1.txt"))
+
+        file_entry = _UnexpectedDirectoryFileEntry(
+            self._resolver_context, self._file_system, self._os_path_spec
+        )
+        file_entry.entry_type = definitions.FILE_ENTRY_TYPE_FILE
+        self.assertIsNone(file_entry.GetSubFileEntryByName("file1.txt"))
+
+    def testGetAttributesWithoutXattr(self):
+        """Tests that there are no attributes without the optional xattr."""
+        module = shared_test_lib.ImportModuleCopy(os_file_entry, {"xattr": None})
+        self.assertIsNone(module.xattr)
+
+        with tempfile.TemporaryDirectory() as temp_directory:
+            path_spec = path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_OS, location=temp_directory
+            )
+            resolver_context = context.Context()
+            file_system = os_file_system.OSFileSystem(resolver_context, path_spec)
+            file_entry = module.OSFileEntry(resolver_context, file_system, path_spec)
+
+            self.assertEqual(file_entry.number_of_attributes, 0)
+            self.assertEqual(list(file_entry.attributes), [])
+
 
 if __name__ == "__main__":
     unittest.main()

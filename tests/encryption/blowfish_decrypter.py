@@ -106,6 +106,17 @@ class BlowfishDecrypterTestCase(test_lib.DecrypterTestCase):
         self.assertEqual(remaining_ecb, b"")
         self.assertEqual(decrypted_ecb, b"")
 
+    def testDecryptECB(self):
+        """Tests the Decrypt method in ECB mode with a Blowfish test vector."""
+        decrypter = blowfish_decrypter.BlowfishDecrypter(
+            cipher_mode=definitions.ENCRYPTION_MODE_ECB, key=bytes(8)
+        )
+        decrypted_data, remaining_encrypted_data = decrypter.Decrypt(
+            bytes.fromhex("4ef997456198dd78")
+        )
+        self.assertEqual(decrypted_data, bytes(8))
+        self.assertEqual(remaining_encrypted_data, b"")
+
 
 if __name__ == "__main__":
     unittest.main()

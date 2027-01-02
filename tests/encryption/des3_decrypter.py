@@ -112,6 +112,21 @@ class DES3DecrypterTestCase(test_lib.DecrypterTestCase):
         self.assertEqual(remaining_ecb, b"")
         self.assertEqual(decrypted_ecb, b"")
 
+    def testDecryptECB(self):
+        """Tests the Decrypt method in ECB mode with a DES test vector.
+
+        Triple DES with two equal keys is the same as DES.
+        """
+        decrypter = des3_decrypter.DES3Decrypter(
+            cipher_mode=definitions.ENCRYPTION_MODE_ECB,
+            key=bytes.fromhex("133457799bbcdff1") * 2,
+        )
+        decrypted_data, remaining_encrypted_data = decrypter.Decrypt(
+            bytes.fromhex("85e813540f0ab405")
+        )
+        self.assertEqual(decrypted_data, bytes.fromhex("0123456789abcdef"))
+        self.assertEqual(remaining_encrypted_data, b"")
+
 
 if __name__ == "__main__":
     unittest.main()

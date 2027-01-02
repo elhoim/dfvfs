@@ -43,6 +43,8 @@ class _FakeIterableTSKFile:
 class TSKFileTestExt2(test_lib.Ext2ImageFileTestCase):
     """Tests the SleuthKit (TSK) file-like object on ext2."""
 
+    # pylint: disable=protected-access
+
     _IDENTIFIER_ANOTHER_FILE = 15
     _IDENTIFIER_PASSWORDS_TXT = 14
 
@@ -167,6 +169,44 @@ class TSKFileTestExt2(test_lib.Ext2ImageFileTestCase):
         self.assertEqual(file_object.read(), expected_buffer)
 
         # TODO: add boundary scenarios.
+
+    def testReadEdgeCases(self):
+        """Tests reading nothing and reading less data than the size."""
+
+        def _ReadRandom(offset, size, *_args):
+            """Reads from 6 bytes of data."""
+            return b"abcdef"[offset : offset + size]
+
+        class _SmallChunkTSKFile(tsk_file_io.TSKFile):
+            """File-like object that reads in chunks of 4 bytes."""
+
+            _MAXIMUM_READ_CHUNK_SIZE = 4
+
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_TSK,
+            location="/passwords.txt",
+            parent=self._raw_path_spec,
+        )
+        file_object = _SmallChunkTSKFile(self._resolver_context, path_spec)
+        file_object.Open()
+        self.assertEqual(file_object.read(0), b"")
+
+        original_tsk_file = file_object._tsk_file
+        file_object._tsk_file = types.SimpleNamespace(read_random=_ReadRandom)
+        file_object._size = 20
+        try:
+            self.assertEqual(file_object.read(), b"abcdef")
+            self.assertEqual(file_object.get_offset(), 6)
+
+            # Data of an attribute, such as an alternate data stream.
+            file_object.seek(0)
+            file_object._tsk_attribute = types.SimpleNamespace(
+                info=types.SimpleNamespace(id=1, type=1)
+            )
+            self.assertEqual(file_object.read(), b"abcdef")
+        finally:
+            file_object._tsk_file = original_tsk_file
+            file_object._tsk_attribute = None
 
 
 class TSKFileTestFAT12(test_lib.FAT12ImageFileTestCase):

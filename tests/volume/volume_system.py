@@ -112,6 +112,33 @@ class VolumeSystemInterfaceTest(shared_test_lib.BaseTestCase):
         finally:
             resolver.Resolver.OpenFileSystem = original_open_file_system
 
+    def testParseWithoutVolumes(self):
+        """Tests the default _Parse function without a usable file system."""
+
+        class _DefaultVolumeSystem(volume_system.VolumeSystem):
+            """Volume system that uses the default _Parse function."""
+
+            TYPE_INDICATOR = definitions.TYPE_INDICATOR_FAKE
+
+        class _VolumeClassVolumeSystem(_DefaultVolumeSystem):
+            """Volume system that also has a volume class."""
+
+            _VOLUME_CLASS = _TestVolume
+
+        file_system = types.SimpleNamespace(GetRootFileEntry=lambda: None)
+
+        test_volume_system = _DefaultVolumeSystem()
+        with self.assertRaisesRegex(errors.VolumeSystemError, "not opened"):
+            _ = test_volume_system.number_of_volumes
+
+        test_volume_system._file_system = file_system
+        with self.assertRaisesRegex(errors.VolumeSystemError, "Missing volume class"):
+            _ = test_volume_system.number_of_volumes
+
+        test_volume_system = _VolumeClassVolumeSystem()
+        test_volume_system._file_system = file_system
+        self.assertEqual(test_volume_system.number_of_volumes, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

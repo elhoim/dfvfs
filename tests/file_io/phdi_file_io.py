@@ -206,6 +206,28 @@ class PHDIFileTest(test_lib.HFSImageFileTestCase):
             resolver.Resolver.OpenFileSystem = original_open_file_system
             resolver.Resolver.OpenFileObject = original_open_file_object
 
+    def testOpenOnMount(self):
+        """Tests opening a PHDI image of which the parent is a mount point."""
+        resolver_context = context.Context()
+        resolver_context.RegisterMountPoint("image", self._phdi_path_spec.parent)
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_PHDI,
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_MOUNT, identifier="image"
+            ),
+        )
+        expected_file_object = phdi_file_io.PHDIFile(
+            self._resolver_context, self._phdi_path_spec
+        )
+        expected_file_object.Open()
+
+        file_object = phdi_file_io.PHDIFile(resolver_context, path_spec)
+        file_object.Open()
+
+        self.assertEqual(file_object.get_size(), expected_file_object.get_size())
+
+        resolver_context.Empty()
+
 
 if __name__ == "__main__":
     unittest.main()

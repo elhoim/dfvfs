@@ -248,6 +248,71 @@ class TSKFileSystemTest(shared_test_lib.BaseTestCase):
         self.assertIn((0, 8192), offsets_and_sizes)
         self.assertIn((16384, 73728), offsets_and_sizes)
 
+    def testGetRootFileEntryWithoutRootDirectory(self):
+        """Tests the root file entry when the root directory cannot be opened."""
+
+        def _Open(_location):
+            """Raises OSError."""
+            raise OSError("damaged")
+
+        file_system = tsk_file_system.TSKFileSystem(
+            self._resolver_context, self._tsk_path_spec
+        )
+        for open_function in (_Open, lambda _location: None):
+            file_system._tsk_file_system = types.SimpleNamespace(open=open_function)
+
+            self.assertIsNone(file_system.GetRootFileEntry())
+
+    def testGetTSKFileByPathSpecWithOverflow(self):
+        """Tests GetTSKFileByPathSpec with an inode that libtsk cannot represent."""
+
+        def _OpenMeta(inode=None):
+            """Raises OverflowError."""
+            raise OverflowError(f"{inode!s}")
+
+        file_system = tsk_file_system.TSKFileSystem(
+            self._resolver_context, self._tsk_path_spec
+        )
+        file_system._tsk_file_system = types.SimpleNamespace(open_meta=_OpenMeta)
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_TSK,
+            inode=15,
+            parent=self._tsk_path_spec.parent,
+        )
+        self.assertIsNone(file_system.GetTSKFileByPathSpec(path_spec))
+
+    def testGetMetadataExtentsWithoutFileEntries(self):
+        """Tests GetMetadataExtents when the file entries are not available."""
+
+        class _EmptyFileSystem(tsk_file_system.TSKFileSystem):
+            """TSK file system without file entries."""
+
+            is_ntfs = False
+            locations = None
+
+            def GetFileEntryByPathSpec(self, path_spec):
+                """Retrieves a file entry."""
+                self.locations.append(path_spec.location)
+
+            def GetRootFileEntry(self):
+                """Retrieves the root file entry."""
+                return None
+
+            def IsNTFS(self):
+                """Determines if the file system is NTFS."""
+                return self.is_ntfs
+
+        file_system = _EmptyFileSystem(self._resolver_context, self._tsk_path_spec)
+        file_system.locations = []
+        self.assertEqual(file_system.GetMetadataExtents(), [])
+        self.assertEqual(file_system.locations, [])
+
+        file_system.is_ntfs = True
+        self.assertEqual(file_system.GetMetadataExtents(), [])
+        self.assertEqual(
+            file_system.locations, list(file_system._NTFS_METADATA_FILE_LOCATIONS)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

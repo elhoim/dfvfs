@@ -728,6 +728,110 @@ class HFSFileEntryTest(shared_test_lib.BaseTestCase):
         self.assertIsNone(rsrc_entry.GetFileObject())
         self.assertIsNotNone(rsrc_entry.GetFileObject(data_stream_name="rsrc"))
 
+    def _NewFileEntryWithoutLocation(self, is_root=False, **kwargs):
+        """Creates a file entry of a fake file entry without a location.
+
+        Args:
+          is_root (Optional[bool]): True if the file entry is the root file entry.
+          kwargs (dict): attributes of the fake pyfshfs file entry.
+
+        Returns:
+          HFSFileEntry: file entry of a file system with a test volume.
+        """
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_HFS,
+            identifier=16,
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_FAKE, location="/"
+            ),
+        )
+        file_system = hfs_file_system.HFSFileSystem(self._resolver_context, path_spec)
+        file_system._fshfs_volume = shared_test_lib.TestVolume()
+        kwargs.setdefault("name", "file")
+        fshfs_file_entry = types.SimpleNamespace(**kwargs)
+        return hfs_file_entry.HFSFileEntry(
+            self._resolver_context,
+            file_system,
+            path_spec,
+            fshfs_file_entry=fshfs_file_entry,
+            is_root=is_root,
+        )
+
+    def testGetParentFileEntryOfRoot(self):
+        """Tests the GetParentFileEntry function on the root file entry."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            is_root=True,
+            file_mode=0o120777,
+            symbolic_link_target="target",
+            parent_identifier=None,
+        )
+        # Without the check for the root file entry "/" would be looked up.
+        file_entry.path_spec.location = "/file"
+
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(file_entry._file_system._fshfs_volume.calls, [])
+
+    def testGetParentFileEntryWithoutLocation(self):
+        """Tests the GetParentFileEntry function without a location."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            file_mode=0o120777, symbolic_link_target="target", parent_identifier=None
+        )
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(file_entry._file_system._fshfs_volume.calls, [])
+
+    def testGetLinkedFileEntryWithUnresolvableLink(self):
+        """Tests GetLinkedFileEntry on a relative link without a location."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            file_mode=0o120777, symbolic_link_target="target", parent_identifier=None
+        )
+        self.assertEqual(file_entry.link, "target")
+        self.assertIsNone(file_entry.GetLinkedFileEntry())
+        self.assertEqual(file_entry._file_system._fshfs_volume.calls, [])
+
+    def testOptionalTimes(self):
+        """Test the added and backup time properties."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            file_mode=0o100644,
+            get_added_time_as_integer=lambda: None,
+            get_backup_time_as_integer=lambda: 3600,
+        )
+        self.assertIsNone(file_entry.added_time)
+        self.assertEqual(file_entry.backup_time.timestamp, 3600)
+
+    def testGetParentFileEntryByParentIdentifier(self):
+        """Tests GetParentFileEntry using the parent identifier."""
+        file_entry = self._NewFileEntryWithoutLocation(
+            file_mode=0o100644, parent_identifier=42
+        )
+        test_volume = file_entry._file_system._fshfs_volume
+
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(test_volume.calls, [("identifier", 42)])
+
+    def testGetFileObjectWithoutDataStreamName(self):
+        """Tests that a data stream in the path specification is not opened."""
+        file_entry = self._NewFileEntryWithoutLocation(file_mode=0o100644)
+        file_entry.path_spec.data_stream = "rsrc"
+
+        opened_path_specs = []
+        original_function = resolver.Resolver.__dict__["OpenFileObject"]
+
+        def OpenFileObject(_cls, path_spec_object, resolver_context=None):
+            """Records the path specification."""
+            opened_path_specs.append((path_spec_object, resolver_context))
+            return "file object"
+
+        resolver.Resolver.OpenFileObject = classmethod(OpenFileObject)
+        try:
+            self.assertEqual(file_entry.GetFileObject(), "file object")
+        finally:
+            resolver.Resolver.OpenFileObject = original_function
+
+        self.assertEqual(len(opened_path_specs), 1)
+        self.assertIsNone(opened_path_specs[0][0].data_stream)
+        # The path specification of the file entry is not changed.
+        self.assertEqual(file_entry.path_spec.data_stream, "rsrc")
+
 
 if __name__ == "__main__":
     unittest.main()

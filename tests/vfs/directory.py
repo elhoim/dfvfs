@@ -8,6 +8,7 @@ from dfvfs.lib import definitions
 from dfvfs.path import ext_path_spec
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
+from dfvfs.vfs import cpio_file_system
 from dfvfs.vfs import directory
 from dfvfs.vfs import fake_file_system
 
@@ -76,6 +77,18 @@ class DirectoryTest(shared_test_lib.BaseTestCase):
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0].location, "/valid.txt")
         self.assertEqual(entries[0].inode, 5)
+
+    def testArchiveDirectoryWithoutLocation(self):
+        """Tests the entries of an archive directory without an absolute location."""
+        resolver_context = context.Context()
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_FAKE, location="relative"
+        )
+        file_system = cpio_file_system.CPIOFileSystem(resolver_context, path_spec)
+        test_directory = directory.ArchiveDirectory(file_system, path_spec)
+
+        self.assertEqual(test_directory.GetNumberOfEntries(), 0)
+        self.assertEqual(list(test_directory.entries), [])
 
 
 if __name__ == "__main__":

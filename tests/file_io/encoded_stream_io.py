@@ -194,6 +194,16 @@ class Base16EncodedStreamTest(test_lib.SyslogTestCase):
         finally:
             file_object.close()
 
+    def testGetTransformerWithUnsupportedMethod(self):
+        """Tests the _GetTransformer function with an unsupported method."""
+        file_object = encoded_stream_io.EncodedStream(
+            self._resolver_context, self._encoded_stream_path_spec
+        )
+        file_object._encoding_method = "bogus"
+
+        with self.assertRaisesRegex(OSError, "Unsupported encoding method: bogus"):
+            file_object._GetTransformer()
+
 
 class Base32EncodedStreamTest(test_lib.SyslogTestCase):
     """The unit test for a base32 encoded stream file-like object."""

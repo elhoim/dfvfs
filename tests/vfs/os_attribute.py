@@ -5,6 +5,7 @@ import os
 import types
 import unittest
 
+from dfvfs.vfs import attribute as vfs_attribute
 from dfvfs.vfs import os_attribute
 
 from tests import test_lib as shared_test_lib
@@ -53,6 +54,13 @@ class OSExtendedAttributeTest(shared_test_lib.BaseTestCase):
                 attribute.seek(-1, os.SEEK_SET)
         finally:
             os_attribute.xattr = original_xattr
+
+    def testImportWithoutXattr(self):
+        """Tests that the module can be imported without the optional xattr."""
+        module = shared_test_lib.ImportModuleCopy(os_attribute, {"xattr": None})
+
+        self.assertIsNone(module.xattr)
+        self.assertTrue(issubclass(module.OSExtendedAttribute, vfs_attribute.Attribute))
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from dfvfs.path import factory as path_spec_factory
 from dfvfs.path import fake_path_spec
 from dfvfs.resolver import context
 from dfvfs.vfs import file_entry
+from dfvfs.vfs import root_only_file_entry
 from dfvfs.vfs import root_only_file_system
 
 from tests import test_lib as shared_test_lib
@@ -68,6 +69,8 @@ class _FallbackRootOnlyFileSystem(root_only_file_system.RootOnlyFileSystem):
 
 class RootOnlyFileSystemTest(shared_test_lib.BaseTestCase):
     """Tests for the root only file system."""
+
+    # pylint: disable=protected-access
 
     def setUp(self):
         """Sets up the needed objects used throughout the test."""
@@ -169,6 +172,27 @@ class RootOnlyFileSystemTest(shared_test_lib.BaseTestCase):
             )
         finally:
             self._resolver_context.DeregisterMountPoint("DISK_A")
+
+    def testRootOnlyFileEntryDirectory(self):
+        """Tests that a root-only file entry has no directory."""
+        resolver_context = context.Context()
+        path_spec = fake_path_spec.FakePathSpec(location="/")
+        file_system = _FallbackRootOnlyFileSystem(resolver_context, path_spec)
+
+        class _FileEntry(root_only_file_entry.RootOnlyFileEntry):
+            """Root-only file entry for testing."""
+
+            TYPE_INDICATOR = definitions.TYPE_INDICATOR_DATA_RANGE
+
+            def _GetStatAttribute(self):
+                """Retrieves a stat attribute."""
+                return None
+
+        test_file_entry = _FileEntry(resolver_context, file_system, path_spec)
+
+        self.assertIsNone(test_file_entry._GetDirectory())
+        self.assertEqual(test_file_entry.number_of_sub_file_entries, 0)
+        self.assertEqual(test_file_entry.name, "")
 
 
 if __name__ == "__main__":

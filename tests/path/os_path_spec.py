@@ -67,6 +67,11 @@ class OSPathSpecTest(test_lib.PathSpecTestCase):
         self.assertIsNotNone(path_spec)
         self.assertTrue(path_spec.IsSystemLevel())
 
+    def testInitializeWithoutLocation(self):
+        """Tests the initialization with an empty location."""
+        with self.assertRaisesRegex(ValueError, "Missing location"):
+            os_path_spec.OSPathSpec(location="")
+
 
 if __name__ == "__main__":
     unittest.main()

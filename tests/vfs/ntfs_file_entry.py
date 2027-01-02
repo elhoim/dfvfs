@@ -18,6 +18,245 @@ from dfvfs.vfs import ntfs_file_system
 from tests import test_lib as shared_test_lib
 
 
+class TestFileNameFsNTFSFileEntry:
+    """Fake NTFS file entry of which attribute 0 is a $FILE_NAME attribute."""
+
+    # pylint: disable=unused-argument
+
+    file_attribute_flags = 0
+    number_of_attributes = 1
+
+    def __init__(
+        self,
+        attribute_type=0x00000030,
+        error=None,
+        name_attribute_index=0,
+        parent_file_reference=None,
+        symbolic_link_target=None,
+    ):
+        """Initializes a fake NTFS file entry.
+
+        Args:
+          attribute_type (Optional[int]): type of attribute 0.
+          error (Optional[Exception]): error raised when the values of
+              the $FILE_NAME attribute are read.
+          name_attribute_index (Optional[int]): index of the $FILE_NAME attribute.
+          parent_file_reference (Optional[int]): parent file reference.
+          symbolic_link_target (Optional[str]): target of the symbolic link.
+        """
+        super().__init__()
+        self._attribute_type = attribute_type
+        self._error = error
+        self._parent_file_reference = parent_file_reference
+        self.name_attribute_index = name_attribute_index
+        self.symbolic_link_target = symbolic_link_target
+
+    # Note: that the following functions do not follow the style guide
+    # because they are part of the file entry object interface.
+    # pylint: disable=invalid-name
+
+    def get_attribute(self, index):
+        """Retrieves an attribute.
+
+        Args:
+          index (int): attribute index.
+
+        Returns:
+          types.SimpleNamespace: fake NTFS attribute.
+        """
+        # Name space 1 (Windows) is one that can have a name alias.
+        return types.SimpleNamespace(attribute_type=self._attribute_type, name_space=1)
+
+    def get_name_by_attribute_index(self, index):
+        """Retrieves the name of a $FILE_NAME attribute.
+
+        Args:
+          index (int): attribute index.
+
+        Returns:
+          str: name.
+
+        Raises:
+          Exception: the error, if set.
+        """
+        if self._error:
+            raise self._error
+        return "file"
+
+    def get_parent_file_reference_by_attribute_index(self, index):
+        """Retrieves the parent file reference of a $FILE_NAME attribute.
+
+        Args:
+          index (int): attribute index.
+
+        Returns:
+          int: parent file reference or None if not set.
+
+        Raises:
+          Exception: the error, if set.
+        """
+        if self._error:
+            raise self._error
+        return self._parent_file_reference
+
+    def has_directory_entries_index(self):
+        """Determines if the file entry has a directory entries index."""
+        return False
+
+
+class NTFSFileEntryWithFakeFileEntryTest(shared_test_lib.BaseTestCase):
+    """Tests the NTFS file entry with a fake NTFS file entry."""
+
+    # pylint: disable=invalid-name,protected-access
+
+    def _NewFileEntry(self, fsntfs_file_entry, **kwargs):
+        """Creates a file entry of a fake NTFS file entry.
+
+        Args:
+          fsntfs_file_entry (object): fake pyfsntfs file entry.
+          kwargs (dict): values of the path specification.
+
+        Returns:
+          NTFSFileEntry: file entry of a file system with a test volume.
+        """
+        resolver_context = context.Context()
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_NTFS,
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_FAKE, location="/"
+            ),
+            **kwargs,
+        )
+        file_system = ntfs_file_system.NTFSFileSystem(resolver_context, path_spec)
+        file_system._fsntfs_volume = shared_test_lib.TestVolume()
+        return ntfs_file_entry.NTFSFileEntry(
+            resolver_context,
+            file_system,
+            path_spec,
+            fsntfs_file_entry=fsntfs_file_entry,
+        )
+
+    def testGetDirectoryOnFile(self):
+        """Tests the _GetDirectory function on a file."""
+        file_entry = self._NewFileEntry(TestFileNameFsNTFSFileEntry(), mft_entry=42)
+
+        self.assertIsNone(file_entry._GetDirectory())
+
+    def testIsValidMFTAttributeIndex(self):
+        """Tests the _IsValidMFTAttributeIndex function."""
+        file_entry = self._NewFileEntry(TestFileNameFsNTFSFileEntry(), mft_entry=42)
+
+        self.assertTrue(file_entry._IsValidMFTAttributeIndex(0))
+        for value in (-1, 1, True, "0", None):
+            self.assertFalse(file_entry._IsValidMFTAttributeIndex(value))
+
+        # An attribute that cannot be read or is not a $FILE_NAME attribute.
+        file_entry = self._NewFileEntry(
+            TestFileNameFsNTFSFileEntry(attribute_type=0x00000080), mft_entry=42
+        )
+        self.assertFalse(file_entry._IsValidMFTAttributeIndex(0))
+
+        fsntfs_file_entry = TestFileNameFsNTFSFileEntry()
+
+        def get_attribute(_index):
+            """Raises an error."""
+            raise OSError("damaged")
+
+        fsntfs_file_entry.get_attribute = get_attribute
+        file_entry = self._NewFileEntry(fsntfs_file_entry, mft_entry=42)
+        self.assertFalse(file_entry._IsValidMFTAttributeIndex(0))
+
+    def testNameWithReadFailure(self):
+        """Test the name property when the $FILE_NAME attribute is damaged."""
+        file_entry = self._NewFileEntry(
+            TestFileNameFsNTFSFileEntry(), mft_attribute=0, mft_entry=42
+        )
+        self.assertEqual(file_entry.name, "file")
+
+        file_entry = self._NewFileEntry(
+            TestFileNameFsNTFSFileEntry(error=OSError("damaged")),
+            mft_attribute=0,
+            mft_entry=42,
+        )
+        self.assertIsNone(file_entry.name)
+
+    def testNameAliasesWithoutFileNameAttribute(self):
+        """Test the name_aliases property without a $FILE_NAME attribute."""
+        file_entry = self._NewFileEntry(
+            TestFileNameFsNTFSFileEntry(name_attribute_index=None), mft_entry=42
+        )
+        self.assertEqual(file_entry.name_aliases, [])
+
+        file_entry = self._NewFileEntry(
+            TestFileNameFsNTFSFileEntry(attribute_type=0x00000080), mft_entry=42
+        )
+        self.assertEqual(file_entry.name_aliases, [])
+
+    def testGetExtentsOfDevice(self):
+        """Tests the GetExtents function on a device."""
+        fsntfs_file_entry = TestFileNameFsNTFSFileEntry()
+        fsntfs_file_entry.file_attribute_flags = 0x00000040
+        file_entry = self._NewFileEntry(fsntfs_file_entry, mft_entry=42)
+
+        self.assertEqual(file_entry.entry_type, definitions.FILE_ENTRY_TYPE_DEVICE)
+        self.assertEqual(file_entry.GetExtents(), [])
+
+    def testGetLinkedFileEntryWithUnresolvableLink(self):
+        """Tests GetLinkedFileEntry on a relative link without a location."""
+        file_entry = self._NewFileEntry(
+            TestFileNameFsNTFSFileEntry(symbolic_link_target="target"), mft_entry=42
+        )
+        self.assertIsNone(file_entry.GetLinkedFileEntry())
+        self.assertEqual(file_entry._file_system._fsntfs_volume.calls, [])
+
+    def testGetParentFileEntryByParentFileReference(self):
+        """Tests GetParentFileEntry using a parent file reference."""
+        file_reference = (3 << 48) | 38
+        file_entry = self._NewFileEntry(
+            TestFileNameFsNTFSFileEntry(parent_file_reference=file_reference),
+            location="\\directory\\file",
+            mft_attribute=0,
+            mft_entry=42,
+        )
+        test_volume = file_entry._file_system._fsntfs_volume
+
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(test_volume.calls, [("path", "\\directory")])
+
+        # Without a location the parent is looked up by its MFT entry.
+        file_entry = self._NewFileEntry(
+            TestFileNameFsNTFSFileEntry(parent_file_reference=file_reference),
+            mft_attribute=0,
+            mft_entry=42,
+        )
+        test_volume = file_entry._file_system._fsntfs_volume
+
+        self.assertIsNone(file_entry.GetParentFileEntry())
+        self.assertEqual(test_volume.calls, [("entry", 38)])
+
+    def testGetParentFileEntryWithoutParent(self):
+        """Tests GetParentFileEntry when there is no parent to return."""
+        test_cases = (
+            # The parent of the root directory is the root directory.
+            (TestFileNameFsNTFSFileEntry(parent_file_reference=5), 5),
+            (TestFileNameFsNTFSFileEntry(error=OSError("damaged")), 42),
+            (TestFileNameFsNTFSFileEntry(parent_file_reference=None), 42),
+        )
+        for fsntfs_file_entry, mft_entry in test_cases:
+            file_entry = self._NewFileEntry(
+                fsntfs_file_entry, mft_attribute=0, mft_entry=mft_entry
+            )
+            self.assertIsNone(file_entry.GetParentFileEntry())
+            self.assertEqual(file_entry._file_system._fsntfs_volume.calls, [])
+
+    def testGetParentFileEntryOfRoot(self):
+        """Tests the GetParentFileEntry function on the root file entry."""
+        file_entry = self._NewFileEntry(TestFileNameFsNTFSFileEntry(), mft_entry=5)
+        file_entry._is_root = True
+
+        self.assertIsNone(file_entry.GetParentFileEntry())
+
+
 class NTFSFileEntryTest(shared_test_lib.BaseTestCase):
     """Tests the NTFS file entry."""
 

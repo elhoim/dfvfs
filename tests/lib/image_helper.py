@@ -168,6 +168,16 @@ class ImageHelperTest(shared_test_lib.BaseTestCase):
             with self.assertRaises(OSError):
                 image_helper.SanitizeImageFilename(bad_name)
 
+    def testNewSiblingPathSpecWithoutDirectory(self):
+        """Tests NewSiblingPathSpec on a location without a separator."""
+        file_system = types.SimpleNamespace(PATH_SEPARATOR="/")
+        path_spec = fake_path_spec.FakePathSpec(location="image.vmdk")
+
+        sibling_path_spec = image_helper.NewSiblingPathSpec(
+            file_system, path_spec, sibling_filename="parent.vmdk"
+        )
+        self.assertEqual(sibling_path_spec.location, "parent.vmdk")
+
 
 if __name__ == "__main__":
     unittest.main()

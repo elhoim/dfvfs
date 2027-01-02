@@ -288,6 +288,26 @@ class VMDKHelperTest(shared_test_lib.BaseTestCase):
             _FakeVMDKHandle.handle_configs = {}
             resolver.Resolver.OpenFileObject = original_open_file_object
 
+    def testOpenParentImageThatIsTheImageItself(self):
+        """Tests that an image that refers to itself as parent is rejected."""
+        path_spec = fake_path_spec.FakePathSpec(location="/image.vmdk")
+        vmdk_handle = _FakeVMDKHandle()
+        vmdk_handle.parent_filename = "image.vmdk"
+        parent_vmdk_handles = []
+        file_system = types.SimpleNamespace(PATH_SEPARATOR="/")
+
+        with self.assertRaisesRegex(OSError, "Cycle detected"):
+            vmdk_helper._VMDKOpenParentImage(
+                context.Context(),
+                file_system,
+                path_spec,
+                vmdk_handle,
+                parent_vmdk_handles,
+                1,
+            )
+
+        self.assertEqual(parent_vmdk_handles, [])
+
 
 if __name__ == "__main__":
     unittest.main()

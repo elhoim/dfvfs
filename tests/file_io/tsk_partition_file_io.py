@@ -6,6 +6,7 @@ import unittest
 from dfvfs.file_io import tsk_partition_file_io
 from dfvfs.lib import definitions
 from dfvfs.lib import errors
+from dfvfs.lib import tsk_partition
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 
@@ -68,6 +69,25 @@ class TSKPartitionFileTest(test_lib.MBRPartitionedImageFileTestCase):
             self.assertEqual(part_file.get_size(), self._SIZE_P1)
         finally:
             part_file.close()
+
+    def testOpenWithoutSectorInformation(self):
+        """Tests opening a volume system part without a start sector and size."""
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_TSK_PARTITION,
+            location="/p2",
+            parent=self._os_path_spec,
+        )
+        file_object = tsk_partition_file_io.TSKPartitionFile(
+            self._resolver_context, path_spec
+        )
+
+        original_function = tsk_partition.TSKVsPartGetStartSector
+        tsk_partition.TSKVsPartGetStartSector = lambda _tsk_vs_part: None
+        try:
+            with self.assertRaisesRegex(errors.PathSpecError, "data range"):
+                file_object.Open()
+        finally:
+            tsk_partition.TSKVsPartGetStartSector = original_function
 
 
 if __name__ == "__main__":

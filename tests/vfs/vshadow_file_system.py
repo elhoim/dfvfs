@@ -4,6 +4,7 @@
 import unittest
 
 from dfvfs.lib import definitions
+from dfvfs.lib import errors
 from dfvfs.path import factory as path_spec_factory
 from dfvfs.resolver import context
 from dfvfs.vfs import vshadow_file_system
@@ -13,6 +14,8 @@ from tests import test_lib as shared_test_lib
 
 class VShadowFileSystemTest(shared_test_lib.BaseTestCase):
     """Tests the Volume Shadow Snapshot (VSS) file system."""
+
+    # pylint: disable=protected-access
 
     def setUp(self):
         """Sets up the needed objects used throughout the test."""
@@ -193,6 +196,40 @@ class VShadowFileSystemTest(shared_test_lib.BaseTestCase):
         self.assertEqual(file_entry.name, "")
 
     # TODO: add tests for GetVShadowStoreByPathSpec function.
+
+    def testOpenWithoutParent(self):
+        """Tests the Open function on a path specification without parent."""
+        fake_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_FAKE, location="/"
+        )
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_VSHADOW, location="/", parent=fake_path_spec
+        )
+        path_spec.parent = None
+
+        file_system = vshadow_file_system.VShadowFileSystem(
+            context.Context(), path_spec
+        )
+        with self.assertRaisesRegex(errors.PathSpecError, "without parent"):
+            file_system.Open()
+
+        self.assertFalse(file_system._is_open)
+
+    def testLookupWithInvalidStoreIndex(self):
+        """Tests lookups of a path specification with an invalid store_index."""
+        file_system = vshadow_file_system.VShadowFileSystem(
+            self._resolver_context, self._vshadow_path_spec
+        )
+        path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_VSHADOW,
+            location="/",
+            parent=self._vshadow_path_spec.parent,
+        )
+        path_spec.store_index = -1
+
+        # The invalid index is not replaced by the virtual root location.
+        self.assertFalse(file_system.FileEntryExistsByPathSpec(path_spec))
+        self.assertIsNone(file_system.GetFileEntryByPathSpec(path_spec))
 
 
 if __name__ == "__main__":

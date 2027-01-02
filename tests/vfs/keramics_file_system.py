@@ -274,6 +274,69 @@ class KeramicsFileSystemTest(shared_test_lib.BaseTestCase):
         with self.assertRaises(errors.BackEndError):
             list(fail_directory2.entries)
 
+    def testOpenWithUnsupportedLocation(self):
+        """Tests Open with a location that pykeramics does not accept."""
+
+        def _Fail(_location):
+            """Raises a TypeError."""
+            raise TypeError("unsupported location")
+
+        original_resolver = pykeramics_vfs.VfsResolver
+        pykeramics_vfs.VfsResolver = lambda: types.SimpleNamespace(
+            open_file_system=_Fail
+        )
+        try:
+            file_system = keramics_file_system.KeramicsFileSystem(
+                self._resolver_context, self.GetPathSpec("/")
+            )
+            with self.assertRaisesRegex(errors.PathSpecError, "unsupported location"):
+                file_system.Open()
+        finally:
+            pykeramics_vfs.VfsResolver = original_resolver
+
+    def testGetRootFileEntryOfPathSpecWithinFileSystem(self):
+        """Tests GetRootFileEntry if the path specification is not the root."""
+        file_system = keramics_file_system.KeramicsFileSystem(
+            self._resolver_context, self.GetPathSpec("/a_directory/another_file")
+        )
+        file_system.Open()
+
+        file_entry = file_system.GetRootFileEntry()
+
+        self.assertEqual(file_entry.path_spec.location.path.to_string(), "/")
+        self.assertTrue(file_entry.IsRoot())
+
+        def _Fail():
+            """Raises a RuntimeError."""
+            raise RuntimeError("damaged location")
+
+        # A path that is its own parent ends the search for the root.
+        path = types.SimpleNamespace(is_root=lambda: False)
+        path.new_with_parent_directory = lambda: path
+        location = types.SimpleNamespace(
+            path=path, new_with_parent=lambda _path: _Fail()
+        )
+        file_system._path_spec = types.SimpleNamespace(location=location)
+
+        with self.assertRaisesRegex(errors.BackEndError, "damaged location"):
+            file_system.GetRootFileEntry()
+
+    def testSplitPathOfLocationWithoutToString(self):
+        """Tests SplitPath of a location of which the path is a string."""
+        file_system = keramics_file_system.KeramicsFileSystem(
+            self._resolver_context, self.GetPathSpec("/")
+        )
+
+        class _Location:
+            """Location of which the path has no to_string function."""
+
+            def __str__(self):
+                """Retrieves the string representation."""
+                return "/a_directory/a_file"
+
+        path_segments = file_system.SplitPath(_Location())
+        self.assertEqual(path_segments, ["a_directory", "a_file"])
+
 
 if __name__ == "__main__":
     unittest.main()
