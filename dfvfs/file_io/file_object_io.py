@@ -245,10 +245,30 @@ class FileEntryFileObjectIO(FileObjectIO):
 
 
 class EncryptedVolumeFileObjectIO(FileObjectIO):
-    """Base class for libyal encrypted volume file input/output (IO) objects."""
+    """Base class for libyal encrypted volume file input/output (IO) objects.
 
-    _OPEN_VOLUME_FUNCTION = None
-    _VOLUME_CLASS = None
+    The volume is shared with the file system object and other file-like objects, hence
+    the current offset is maintained per file-like object.
+    """
+
+    _CLOSE_FILE_OBJECT = False
+    _GET_VOLUME_METHOD_NAME = None
+
+    def __init__(self, resolver_context, path_spec):
+        """Initializes a file input/output (IO) object.
+
+        Args:
+          resolver_context (Context): resolver context.
+          path_spec (PathSpec): a path specification.
+        """
+        super().__init__(resolver_context, path_spec)
+        self._current_offset = 0
+        self._file_system = None
+
+    def _Close(self):
+        """Closes the file-like object."""
+        super()._Close()
+        self._file_system = None
 
     def _OpenFileObject(self, path_spec):
         """Opens the file-like object defined by path specification.
@@ -262,18 +282,12 @@ class EncryptedVolumeFileObjectIO(FileObjectIO):
         Raises:
           PathSpecError: if the path specification is incorrect.
         """
-        if not path_spec.HasParent():
-            raise errors.PathSpecError("Unsupported path specification without parent.")
-
-        file_object = resolver.Resolver.OpenFileObject(
-            path_spec.parent, resolver_context=self._resolver_context
+        self._current_offset = 0
+        # Note that unlocking a volume is slow, hence use the volume of the file system.
+        self._file_system = resolver.Resolver.OpenFileSystem(
+            path_spec, resolver_context=self._resolver_context
         )
-        # pylint: disable=not-callable
-        volume = self._VOLUME_CLASS()
-        self._OPEN_VOLUME_FUNCTION(
-            volume, path_spec, file_object, resolver.Resolver.key_chain
-        )
-        return volume
+        return getattr(self._file_system, self._GET_VOLUME_METHOD_NAME)()
 
     @property
     def is_locked(self):
@@ -286,6 +300,66 @@ class EncryptedVolumeFileObjectIO(FileObjectIO):
             raise OSError("Not opened.")
 
         return self._file_object.is_locked()
+
+    # Note: that the following functions do not follow the style guide
+    # because they are part of the file-like object interface.
+    # pylint: disable=invalid-name
+
+    def read(self, size=None):
+        """Reads a byte string from the file-like object at the current offset.
+
+        Args:
+          size (Optional[int]): number of bytes to read, where None is all
+              remaining data.
+
+        Returns:
+          bytes: data read.
+
+        Raises:
+          OSError: if the read failed.
+        """
+        if not self._is_open:
+            raise OSError("Not opened.")
+
+        self._file_object.seek(self._current_offset, os.SEEK_SET)
+        try:
+            return super().read(size)
+        finally:
+            self._current_offset = self._file_object.get_offset()
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        """Seeks to an offset within the file-like object.
+
+        Args:
+          offset (int): offset to seek to.
+          whence (Optional(int)): value that indicates whether offset is an absolute
+              or relative position within the file.
+
+        Raises:
+          OSError: if the seek failed.
+        """
+        if not self._is_open:
+            raise OSError("Not opened.")
+
+        if whence == os.SEEK_CUR:
+            self._file_object.seek(self._current_offset, os.SEEK_SET)
+
+        super().seek(offset, whence)
+        self._current_offset = self._file_object.get_offset()
+
+    def get_offset(self):
+        """Retrieves the current offset into the file-like object.
+
+        Returns:
+          int: current offset into the file-like object.
+
+        Raises:
+          OSError: if the file-like object has not been opened.
+        """
+        if not self._is_open:
+            raise OSError("Not opened.")
+
+        return self._current_offset
 
 
 class SegmentedImageFileObjectIO(FileObjectIO):

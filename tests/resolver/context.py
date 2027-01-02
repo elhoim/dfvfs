@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Tests for the resolver context object."""
 
+import gc
+import os
 import platform
 import unittest
+import weakref
 
 from dfvfs.file_io import fake_file_io
 from dfvfs.lib import definitions
@@ -20,6 +23,50 @@ class ContextTest(shared_test_lib.BaseTestCase):
     """Tests for the resolver context object."""
 
     # pylint: disable=protected-access
+
+    def _GetEncryptedVolumePathSpecs(self):
+        """Retrieves path specifications of files in and of encrypted volumes.
+
+        Yields:
+          tuple[str, PathSpec]: name of the test file and path specification.
+        """
+        test_path = self._GetTestFilePath(["bdetogo.raw"])
+        self._SkipIfPathNotExists(test_path)
+        yield "bdetogo.raw", path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_BDE,
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_OS, location=test_path
+            ),
+            password="bde-TEST",
+        )
+
+        test_path = self._GetTestFilePath(["luks1.raw"])
+        self._SkipIfPathNotExists(test_path)
+        yield "luks1.raw", path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_LUKSDE,
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_OS, location=test_path
+            ),
+            password="luksde-TEST",
+        )
+
+        test_path = self._GetTestFilePath(["apfs.raw"])
+        self._SkipIfPathNotExists(test_path)
+        apfs_container_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_APFS_CONTAINER,
+            location="/apfs1",
+            parent=path_spec_factory.Factory.NewPathSpec(
+                definitions.TYPE_INDICATOR_RAW,
+                parent=path_spec_factory.Factory.NewPathSpec(
+                    definitions.TYPE_INDICATOR_OS, location=test_path
+                ),
+            ),
+        )
+        yield "apfs.raw", path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_APFS,
+            location="/passwords.txt",
+            parent=apfs_container_path_spec,
+        )
 
     def testCacheFileObject(self):
         """Tests the cache file-like object functionality."""
@@ -344,6 +391,143 @@ class ContextTest(shared_test_lib.BaseTestCase):
         resolver_context.RegisterMountPoint("DEEP_MNT", parent_spec)
         resolver_context.DeregisterMountPoint("DEEP_MNT")
         self.assertIs(resolver_context.GetFileObject(deep_spec), deep_io)
+
+    def testKeepVolumeOpen(self):
+        """Tests that volumes that can be encrypted are kept open."""
+        test_path = self._GetTestFilePath(["luks1.raw"])
+        self._SkipIfPathNotExists(test_path)
+
+        os_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_OS, location=test_path
+        )
+        luksde_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_LUKSDE,
+            parent=os_path_spec,
+            password="luksde-TEST",
+        )
+        ext_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_EXT, location="/", parent=luksde_path_spec
+        )
+        resolver_context = context.Context()
+
+        file_object = resolver.Resolver.OpenFileObject(
+            luksde_path_spec, resolver_context=resolver_context
+        )
+        file_system = resolver.Resolver.OpenFileSystem(
+            luksde_path_spec, resolver_context=resolver_context
+        )
+        self.assertFalse(file_object.is_locked)
+        # The file-like object uses the unlocked volume of the file system.
+        self.assertIs(file_object._file_object, file_system.GetLUKSDEVolume())
+        self.assertNotIn(file_object, resolver_context._open_volumes)
+        self.assertIn(file_system, resolver_context._open_volumes)
+
+        # Without other references the volume remains open, but not its file-like object
+        # and the file system on the volume.
+        resolver.Resolver.OpenFileSystem(
+            ext_path_spec, resolver_context=resolver_context
+        )
+        del file_object
+        del file_system
+        self.assertIsNone(resolver_context.GetFileSystem(ext_path_spec))
+        self.assertIsNone(resolver_context.GetFileObject(luksde_path_spec))
+        self.assertIsNotNone(resolver_context.GetFileSystem(luksde_path_spec))
+
+        # A path specification with other credentials is opened separately.
+        other_path_spec = path_spec_factory.Factory.NewPathSpec(
+            definitions.TYPE_INDICATOR_LUKSDE, parent=os_path_spec
+        )
+        self.assertIsNone(resolver_context.GetFileSystem(other_path_spec))
+        file_object = resolver.Resolver.OpenFileObject(
+            other_path_spec, resolver_context=resolver_context
+        )
+        self.assertTrue(file_object.is_locked)
+
+        del file_object
+        resolver_context.Empty()
+        self.assertIsNone(resolver_context.GetFileObject(luksde_path_spec))
+        self.assertIsNone(resolver_context.GetFileSystem(luksde_path_spec))
+
+    def testReleaseVolumes(self):
+        """Tests that volumes are closed if the context is no longer used."""
+        for file_name, path_spec in self._GetEncryptedVolumePathSpecs():
+            with self.subTest(file_name=file_name):
+                resolver_context = context.Context()
+                file_system = resolver.Resolver.OpenFileSystem(
+                    path_spec, resolver_context=resolver_context
+                )
+                file_system_reference = weakref.ref(file_system)
+                del file_system
+                gc.collect()
+                self.assertIsNotNone(file_system_reference())
+
+                del resolver_context
+                gc.collect()
+                self.assertIsNone(file_system_reference())
+
+    def testReopenFileObject(self):
+        """Tests that a file-like object that is opened again starts at offset 0."""
+        for file_name, path_spec in self._GetEncryptedVolumePathSpecs():
+            with self.subTest(file_name=file_name):
+                resolver_context = context.Context()
+                file_object = resolver.Resolver.OpenFileObject(
+                    path_spec, resolver_context=resolver_context
+                )
+                expected_data = file_object.read(16)
+                self.assertEqual(len(expected_data), 16)
+                del file_object
+
+                file_object = resolver.Resolver.OpenFileObject(
+                    path_spec, resolver_context=resolver_context
+                )
+                self.assertEqual(file_object.get_offset(), 0)
+                self.assertEqual(file_object.read(16), expected_data)
+
+    def testReadMultipleFileObjects(self):
+        """Tests that file-like objects of the same volume have their own offset."""
+        for file_name, path_spec in self._GetEncryptedVolumePathSpecs():
+            with self.subTest(file_name=file_name):
+                resolver_context = context.Context()
+                file_objects = []
+                for _ in range(2):
+                    file_objects.append(
+                        resolver.Resolver.OpenFileObject(
+                            path_spec, resolver_context=resolver_context
+                        )
+                    )
+                    resolver_context._file_object_cache.clear()
+
+                self.assertIsNot(file_objects[0], file_objects[1])
+                data = file_objects[0].read(64)
+                file_objects[0].seek(16, os.SEEK_SET)
+                file_objects[1].seek(32, os.SEEK_SET)
+                self.assertEqual(file_objects[0].read(8), data[16:24])
+                self.assertEqual(file_objects[1].read(8), data[32:40])
+                file_objects[0].seek(8, os.SEEK_CUR)
+                self.assertEqual(file_objects[0].get_offset(), 32)
+                self.assertEqual(file_objects[1].get_offset(), 40)
+                self.assertEqual(file_objects[0].read(8), data[32:40])
+                self.assertEqual(file_objects[1].read(8), data[40:48])
+
+    def testGetObjectContext(self):
+        """Tests the GetObjectContext function."""
+        resolver_context = context.Context()
+        object_context = resolver_context.GetObjectContext()
+        self.assertIsNot(object_context, resolver_context)
+        self.assertIs(resolver_context.GetObjectContext(), object_context)
+        self.assertIs(object_context.GetObjectContext(), object_context)
+
+        # The caches and mount points are shared.
+        path_spec = fake_path_spec.FakePathSpec(location="/")
+        object_context.RegisterMountPoint("C", path_spec)
+        self.assertEqual(resolver_context.GetMountPoint("C"), path_spec)
+
+        file_object = fake_file_io.FakeFile(resolver_context, path_spec, b"")
+        resolver_context.CacheFileObject(path_spec, file_object)
+        self.assertIs(object_context.GetFileObject(path_spec), file_object)
+
+        object_context.Empty()
+        self.assertIsNone(resolver_context.GetFileObject(path_spec))
 
     def testMountPointErrors(self):
         """Tests RegisterMountPoint and DeregisterMountPoint error paths."""

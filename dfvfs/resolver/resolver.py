@@ -289,7 +289,7 @@ class Resolver:
         if not file_object:
             resolver_helper = cls._GetResolverHelper(path_spec_object.type_indicator)
             file_object = resolver_helper.NewFileObject(
-                resolver_context, path_spec_object
+                resolver_context.GetObjectContext(), path_spec_object
             )
 
             try:
@@ -336,7 +336,7 @@ class Resolver:
         if not file_system:
             resolver_helper = cls._GetResolverHelper(path_spec_object.type_indicator)
             file_system = resolver_helper.NewFileSystem(
-                resolver_context, path_spec_object
+                resolver_context.GetObjectContext(), path_spec_object
             )
 
             try:
